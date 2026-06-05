@@ -1,334 +1,289 @@
 // ==UserScript==
-// @name         Unit Price Helper
+// @name         Unit Price Helper – Amazon
 // @namespace    https://github.com/yzhu27/UnitPriceHelper/
-// @version      0.1
-// @description  Automatically generate unit price for applicable items when shopping online.
-// @copyright    @yzhu27, @Internationale-NCSU, @Lognam-Huang, @MZWANGgg, @IsleZhu
-// @match        http://www.harristeeter.com/*
-// @include      http://www.harristeeter.com/*
-// @match        https://www.harristeeter.com/*
-// @include      https://www.harristeeter.com/*
-// @match        http://www.costco.com/*
-// @include      http://www.costco.com/*
-// @match        https://www.costco.com/*
-// @include      https://www.costco.com/*
-// @match        http://www.target.com/*
-// @include      http://www.target.com/*
-// @match        https://www.target.com/*
-// @include      https://www.target.com/*
-// @require      https://code.jquery.com/jquery-3.6.1.js
-// @updateURL    https://raw.githubusercontent.com/yzhu27/UnitPriceHelper/main/userscript/UnitPriceHelper.user.js
-// @downloadURL  https://raw.githubusercontent.com/yzhu27/UnitPriceHelper/main/userscript/UnitPriceHelper.user.js
+// @version      1.1
+// @description  Automatically display unit price for items when shopping on Amazon.
+// @match        https://www.amazon.com/*
 // @grant        none
 // ==/UserScript==
 
+/*
+ * Amazon DOM notes (as of 2024):
+ *
+ * Search/listing pages  (/s?k=...)
+ *   Price:  span.a-price > span.a-offscreen         e.g. "$3.49"
+ *   Title:  span.a-size-base-plus, h2 a span        e.g. "Bounty Paper Towels, 6 Count"
+ *
+ * Product detail pages  (/dp/...)
+ *   Price:  span.a-price.aok-align-center span.a-offscreen  (main price)
+ *           OR  #corePriceDisplay_desktop_feature_div span.a-offscreen
+ *   Title:  #productTitle
+ *   Unit:   #unitCount, #unit_count_text, .unit-count-buybox  (when shown)
+ *           OR parsed from title / bullet points
+ *
+ * Amazon sometimes already shows "($X.XX / Count)" in:
+ *   #unitPrice  or  span[data-unit-price]
+ * We skip items where that element is already present.
+ *
+ * Because Amazon renders content dynamically (React + lazy loading),
+ * we use a MutationObserver to re-run after DOM mutations settle.
+ */
 
-const RULE_SET = {
-    'https://www.harristeeter.com/p/': {
-        price_label: "data",
-        capacity_label: "span[id=ProductDetails-sellBy-unit]",
-        function: harrisConverter,
-        label_type: 'value',
-        append_function: appendForHarris,
-        website_type: 'static'
-    },
-    'https://www.harristeeter.com/pl/': {
-        price_label: "data",
-        capacity_label: "span[class='kds-Text--s text-neutral-more-prominent']",
-        function: harrisConverter,
-        label_type: 'value',
-        append_function: appendForHarris,
-        website_type: 'static'
-    },
-    'https://www.harristeeter.com/search': {
-        price_label: "data",
-        capacity_label: "span[class='kds-Text--s text-neutral-more-prominent']",
-        function: harrisConverter,
-        label_type: 'value',
-        append_function: appendForHarris,
-        website_type: 'static'
-    },
-    'https://www.costco.com/': {
-        price_label: 'div[class=price]',
-        capacity_label: 'span[class=description]',
-        function: costcoConverter,
-        label_type: 'text',
-        append_function: appendForCostco,
-        website_type: 'static'
-    },
-    'https://www.target.com/s': {
-        price_label: "span[data-test=current-price]",
-        capacity_label: "div[class='Truncate-sc-10p6c43-0 dWgRjr']",
-        function: costcoConverter, // target could share the converter with costco.
-        label_type: 'text',
-        append_function: appendForTarget,
-        website_type: 'dynamic'
-    },
-    'https://www.wholefoodsmarket.com/search': {
-        price_label: "span[class=regular_price]",
-        capacity_label: "h2[data-testid=product-tile-name]",
-        //function: targetConverter,
-        label_type: 'text',
-        append_function: appendForTarget,
-        website_type: 'dynamic'
-    }
-};
-const TARGET_URL_PREFIX = [
-    'https://www.harristeeter.com/p/',
-    'https://www.harristeeter.com/search',
-    'https://www.costco.com/',
-    'https://www.target.com/s',
-    'https://www.wholefoodsmarket.com/search',
-    'https://www.harristeeter.com/pl/'
-];
 const REGEX = {
-    unit : 'gal|g|kg|lbs|lb|fl oz|oz|qt|fl. oz|ml|litter|Litter|l|L',
-    quant : 'ct|pack|count',
-    float : "\\d+\\.?\\d*?(?:\\s*-\\s*\\d+\\.?\\d*?)?"
+  unit: 'gal|fl\\.?\\s*oz|oz|kg|lbs?|qt|ml|l(?=\\b)|ct|count|pack|pk|pcs?|pieces?|ea|each|sq\\s*ft|ft',
+  float: '\\d+\\.?\\d*(?:\\s*-\\s*\\d+\\.?\\d*)?',
 };
-(function () {
-    var host = window.location.host.toLowerCase();
-    window.priceTipEnabled = true;
-    console.log(host)
-    var url = window.location.href.toLowerCase();
-    for (let i = 0; i < TARGET_URL_PREFIX.length; i++) {
-        if (url.startsWith(TARGET_URL_PREFIX[i])) {
-            if (RULE_SET[TARGET_URL_PREFIX[i]].website_type == 'static') {
-                addListPriceTips(TARGET_URL_PREFIX[i])
-            } else if (RULE_SET[TARGET_URL_PREFIX[i]].website_type == 'dynamic') {
-                window.addEventListener("wheel", event => {
-                    addListPriceTips(TARGET_URL_PREFIX[i])
-                })
-            }
-        }
-    }
-})();
+
+const UNIT_CANONICAL = {
+  gal: 'gal', oz: 'oz', 'fl oz': 'fl oz', 'fl. oz': 'fl oz',
+  kg: 'kg', lbs: 'lb', lb: 'lb', qt: 'qt',
+  ml: 'ml', l: 'L',
+  ct: 'ct', count: 'ct', pack: 'ea', pk: 'ea',
+  pcs: 'ct', pc: 'ct', piece: 'ct', pieces: 'ct',
+  ea: 'ea', each: 'ea',
+  'sq ft': 'sq ft', ft: 'ft',
+};
+
+// ─── Page-type detection ──────────────────────────────────────────────────────
+
+function getPageType() {
+  const url = window.location.href;
+  if (url.includes('/dp/') || url.includes('/gp/product/')) return 'detail';
+  if (url.includes('/s?') || url.includes('/s/?') || url.includes('/search')) return 'search';
+  return null;
+}
+
+// ─── Converter ───────────────────────────────────────────────────────────────
+
 /**
- * @property {Function}addListPriceTips Acts like an controller. Designated different converter 
- *                                      and append function for 'addTipsHelper()' according to 'url_prefix' 
- * @param {string} url_prefix the unique identifier prefix of target url.
- * @returns no return value
+ * Parses a raw price string ("$3.49", "3.49") and a product title/description
+ * and returns { finalPrice, finalUnit } or null.
  */
-function addListPriceTips(url_prefix) {
-    console.log('addListPriceTips_ is called:' + url_prefix);
-    // query didn't work for 'Target' website
-    //console.log(document);
-    var totalPrice = document.querySelectorAll(RULE_SET[url_prefix].price_label);
-    var totalVolumn = document.querySelectorAll(RULE_SET[url_prefix].capacity_label);
-    //console.log(RULE_SET[url_prefix].price_label);
-    //console.log('len: '+totalPrice.length);
-    //console.log('price: ' + totalPrice[0].textContent);
-    //console.log('volume: ', totalVolumn[0].textContent);
+function amazonConverter(priceRaw, titleRaw) {
+  if (!priceRaw || !titleRaw) return null;
 
-    var labelType = RULE_SET[url_prefix].label_type;
-    var len = totalPrice.length;
+  // Strip currency symbol and commas
+  const price = parseFloat(priceRaw.replace(/[^0-9.]/g, ''));
+  if (isNaN(price) || price <= 0) return null;
 
-    for (let i = 0; i < len; i++) {
-        if (totalPrice[i] === null || totalVolumn[i] === null) {
-            continue;
-        }
-        if (labelType === 'value') {
-            addTipsHelper(totalPrice[i].value, totalVolumn[i].textContent, RULE_SET[url_prefix].function, RULE_SET[url_prefix].append_function, i);
-        } else if (labelType === 'text') {
-            addTipsHelper(totalPrice[i].textContent, totalVolumn[i].textContent, RULE_SET[url_prefix].function, RULE_SET[url_prefix].append_function, i);
-        }
-    }
-    console.log(len);
-    return len;
-}
-/**
- * @property {Function}addTipsHelper Acts like an executor. Finished the unit calculating and converting according to the given params.
- * @param {string} price the raw price value extracted from labels
- * @param {string} title the raw title value extracted from labels. Volumn is matched using regex from title.
- * @returns no return value
- */
-function addTipsHelper(price, title, func, appendFun, index) {
-    var convertedResult = func(price, title);
-    if (convertedResult != null) {
-        console.log(convertedResult.finalPrice + '/' + convertedResult.finalUnit);
-        appendFun(convertedResult, index);
-    }
+  const title = titleRaw.toLowerCase().trim();
+  const regFloat = REGEX.float;
+  const regUnit = REGEX.unit;
 
-}
-function appendForCostco(convertedResult, index) {
-    console.log('unit price:' + convertedResult.finalPrice, 'unit: ' + convertedResult.finalUnit);
-    var priceSpan = "[" + convertedResult.finalPrice + " / " + convertedResult.finalUnit + "]";
-    document.getElementsByClassName('price')[index].append(priceSpan);
-}
-function appendForHarris(convertedResult, index) {
-    var priceSpan = document.createElement('span');
-    priceSpan.innerHTML = "[" + convertedResult.finalPrice + " / " + convertedResult.finalUnit + "]";
-    priceSpan.className = 'kds-Price-promotional-dropCaps';
-    //left border/margin fails to work
-    priceSpan.style = "font-size: 16px; left-margin: 20px";
+  const matcher = new RegExp('(' + regFloat + ')[\\s-]*(' + regUnit + ')\\b', 'i');
+  const match = matcher.exec(title);
 
-    //following line is originally working
-    //document.getElementsByClassName('kds-Price-promotional kds-Price-promotional--decorated')[index].appendChild(priceSpan);
+  if (!match) return null;
 
-    //following is trying to solve discount item issue, still require testing
-    //use the length of testResult to check whether the price/unit is already provided by the website
-    //if it is provided, the length should be 1 - only has finalPrice as the result
-    //otherwise, the length is 2 - finalPrice and finalUnit
-    if (Object.keys(convertedResult).length == 2) {
-        priceSpan.innerHTML = "[$" + convertedResult.finalPrice + " / " + convertedResult.finalUnit + "]";
+  const qty = parseFloat(match[1]);
+  const unit = match[2].toLowerCase().replace(/\s+/g, ' ').trim();
+  const canon = UNIT_CANONICAL[unit] || unit;
 
-        priceSpan.className = 'kds-Price-promotional-dropCaps';
-        //left border/margin fails to work
-        priceSpan.style = "font-size: 16px; left-margin: 20px";
+  if (!qty || qty <= 0) return null;
 
-        //not elegant, but works
-        //use the length of class name to determine whether the item is having discount
-        //if the item is having discount, the length should be 54
-        //if the item is not having discount, the length should be 83
-        var insertedTag = document.getElementsByClassName('kds-Price-promotional kds-Price-promotional--decorated')[index];
-        if (insertedTag.className.length == 54) {
-            insertedTag.appendChild(priceSpan);
-        } else if (insertedTag.className.length == 83) {
-            insertedTag.appendChild(priceSpan);
-        } else {
-            alert("ERROR: not tag to insert span");
-        }
+  const unitPrice = price / qty;
+  if (unitPrice <= 0 || unitPrice > 10000) return null;
 
-
-        //try to change CSS, this need to use append(), but failed because is regarded as string
-        // var priceSpan = "<span class=\"kds-Price-promotional-dropCaps\">"+testResult.finalPrice+" / "+testResult.finalUnit+"</span>";
-        // document.getElementsByClassName('kds-Price-promotional kds-Price-promotional--plain kds-Price-promotional--decorated')[0].append(priceSpan);
-
-    } else {
-        console.log("Price/unit is already provided.")
-    }
-}
-function appendForTarget(convertedResult, index) {
-    var priceSpan = "[" + convertedResult.finalPrice + " / " + convertedResult.finalUnit + "]";
-    if (!document.querySelectorAll('span[data-test=current-price]')[index].textContent.endsWith('.')) {
-        document.querySelectorAll('span[data-test=current-price]')[index].append(priceSpan + '.');
-    }
-}
-function harrisConverter(price, title) {
-    //solve if the price/unit is already provided by the website
-    var itemFinalUnit = '';
-    if (title[0] == '$') {
-        itemFinalUnit = title;
-        return {
-            finalPrice: itemFinalUnit
-        }
-    } else {
-        //quantity cannot solve 1/2 yet
-        //quantity can already solve 0.5 by yZhu
-        var itemQuantity = title.match(/([1-9]\d*\.?\d*)|(0\.\d*[1-9])/)[0];
-        //console.log(itemQuantity);
-
-        //optimize to solve special cases as '20 ct 0.85'
-        var itemUnit = title.match(/\s((([a-zA-Z]*\s?[a-zA-Z]+)*))/)[1];
-        //console.log(itemUnit);
-        var itemPriceByUnit = parseFloat(price) / parseFloat(itemQuantity);
-        //cut long tails after digit
-        itemPriceByUnit = itemPriceByUnit.toFixed(3);
-        //console.log(itemPriceByUnit);
-
-
-        switch (itemUnit) {
-            case 'gal': itemFinalUnit = 'gal';
-                break;
-            case 'oz': itemFinalUnit = 'oz';
-                break;
-            case 'fl oz': itemFinalUnit = 'oz';
-                break;
-            case 'ct': itemFinalUnit = 'count';
-                break;
-            case 'lb': itemFinalUnit = 'lb';
-                break;
-            case 'pack': itemFinalUnit = 'pack';
-                break;
-            case 'pk': itemFinalUnit = 'pack';
-                break;
-            case 'bottles': itemFinalUnit = 'Bottle';
-                break;
-            case 'cans': itemFinalUnit = 'can';
-                break;
-            case 'L': itemFinalUnit = 'L';
-                break;
-            case 'l': itemFinalUnit = 'L';
-                break;
-            case 'ml': itemFinalUnit = 'ml';
-                break;
-            case 'unit': itemFinalUnit = 'unit';
-                break;
-            case 'box': itemFinalUnit = 'box';
-                break;
-            case 'boxes': itemFinalUnit = 'box';
-                break;
-            case 'suit': itemFinalUnit = 'suit';
-                break;
-            case 'suits': itemFinalUnit = 'suit';
-                break;
-            case 'bag': itemFinalUnit = 'bag';
-                break;
-            case 'bags': itemFinalUnit = 'bag';
-                break;
-            //may be some other units else?
-
-            default: itemFinalUnit = 'unknown unit';
-        }
-
-        if (itemPriceByUnit > 1000 || itemPriceByUnit < 0) {
-            return null;
-        }
-        else {
-            //console.log("Hihi");
-            return {
-                finalPrice: itemPriceByUnit,
-                finalUnit: itemFinalUnit
-            };
-        }
-    }
+  return {
+    finalPrice: Math.round(unitPrice * 1000) / 1000,
+    finalUnit: canon,
+  };
 }
 
-function costcoConverter(price, title) {
-    title = title.trim().toLowerCase();
-    console.log('title: ' + title);
-    price = parseFloat(price.trim().substring(1));
-    var regQuant = REGEX.quant;
-    var regUnit = REGEX.unit;
-    var regFloat = REGEX.float;
-    var unitMatcher = new RegExp('(' + regFloat + ')-?\\s*?' + '('+ regUnit + ')');
-    var quantMatcher = new RegExp('(' + regFloat + ')-?\\s*?' + '('+ regQuant + ')');
-    var matchQuant = null;
-    var matchUnit = null;
-    matchQuant = quantMatcher.exec(title);
-    matchUnit = unitMatcher.exec(title);
-    var unit = ' ';
-    var count = 'count';
-    var quant = 1;
-    var capacity = 1;
-    if(matchQuant!=null){
-        console.log(matchQuant[0]);
-        count = matchQuant[2];
-        quant = parseFloat(matchQuant[1]);
-    }
-    if(matchUnit!=null){
-        console.log(matchUnit[0]);
-        unit = matchUnit[2];
-        capacity = parseFloat(matchUnit[1]);
-    }
-    var unitPrice = parseFloat(price) / (capacity*quant);
-    if(unit === ' ' ){
-        unit = count;
-    }
-    return {
-        finalUnit: unit,
-        finalPrice: Math.round(unitPrice * 100) / 100,
-    };
+// ─── Badge injection ──────────────────────────────────────────────────────────
 
+const BADGE_CLASS = 'uph-unit-badge';
+const BADGE_STYLE = [
+  'display:inline-block',
+  'font-size:12px',
+  'font-weight:600',
+  'color:#007600',       /* Amazon green */
+  'background:#f0f9f0',
+  'border:1px solid #c3e6c3',
+  'border-radius:3px',
+  'padding:1px 5px',
+  'margin-left:6px',
+  'vertical-align:middle',
+  'white-space:nowrap',
+].join(';');
+
+function injectBadge(container, result) {
+  // Don't double-inject
+  if (container.querySelector('.' + BADGE_CLASS)) return;
+  // Don't inject if Amazon already shows a unit price nearby
+  if (container.closest('[id*="unitPrice"]') ||
+    container.closest('[data-unit-price]')) return;
+
+  const badge = document.createElement('span');
+  badge.className = BADGE_CLASS;
+  badge.setAttribute('style', BADGE_STYLE);
+  badge.textContent = `$${result.finalPrice} / ${result.finalUnit}`;
+  container.appendChild(badge);
 }
 
-if (typeof process === "object" && typeof require === "function") {
-    module.exports={
-        addListPriceTips,
-        harrisConverter,
-        costcoConverter,
-        appendForHarris,
-        appendForCostco,
-        appendForTarget
-    };
+// ─── Search/listing page logic ────────────────────────────────────────────────
+
+function processSearchPage() {
+  const cards = document.querySelectorAll('[data-component-type="s-search-result"]');
+  cards.forEach(card => {
+    const priceEl = card.querySelector('span.a-price > span.a-offscreen');
+    if (!priceEl) return;
+
+    const titleEl = card.querySelector('h2 a span, span.a-size-base-plus, span.a-text-normal, h2');
+    if (!titleEl) return;
+
+    if (card.querySelector('[id*="unitPrice"]')) return;
+
+    const result = amazonConverter(priceEl.textContent, titleEl.textContent);
+    if (!result) return;
+
+    const priceBlock = card.querySelector('span.a-price');
+    if (priceBlock) injectBadge(priceBlock, result);
+  });
+
+  injectSortButton();
+}
+
+// ─── Sort by unit price ───────────────────────────────────────────────────────
+
+const SORT_BTN_ID = 'uph-sort-btn';
+let sortDirection = 'asc';
+
+function getCardUnitPrice(card) {
+  const badge = card.querySelector('.' + BADGE_CLASS);
+  if (badge) {
+    const m = /\$([\d.]+)/.exec(badge.textContent);
+    if (m) return parseFloat(m[1]);
+  }
+  const priceEl = card.querySelector('span.a-price > span.a-offscreen');
+  const titleEl = card.querySelector('h2 a span, span.a-size-base-plus, span.a-text-normal, h2');
+  if (!priceEl || !titleEl) return null;
+  const result = amazonConverter(priceEl.textContent, titleEl.textContent);
+  return result ? result.finalPrice : null;
+}
+
+function sortByUnitPrice() {
+  const cards = [...document.querySelectorAll('[data-component-type="s-search-result"]')];
+  if (!cards.length) return;
+
+  const container = cards[0].parentElement;
+  const dir = sortDirection;
+
+  cards
+    .map(card => ({ card, price: getCardUnitPrice(card) }))
+    .sort((a, b) => {
+      if (a.price === null && b.price === null) return 0;
+      if (a.price === null) return 1;
+      if (b.price === null) return -1;
+      return dir === 'asc' ? a.price - b.price : b.price - a.price;
+    })
+    .forEach(({ card }) => container.appendChild(card));
+
+  sortDirection = dir === 'asc' ? 'desc' : 'asc';
+  const btn = document.getElementById(SORT_BTN_ID);
+  if (btn) btn.textContent = `Unit Price ${dir === 'asc' ? '↑' : '↓'}`;
+}
+
+function injectSortButton() {
+  if (document.getElementById(SORT_BTN_ID)) return;
+
+  const anchor = document.querySelector('.s-desktop-toolbar') ||
+                 document.querySelector('.s-main-slot');
+  if (!anchor) return;
+
+  const btn = document.createElement('button');
+  btn.id = SORT_BTN_ID;
+  btn.textContent = 'Unit Price ↕';
+  btn.setAttribute('style', [
+    'cursor:pointer',
+    'font-size:13px',
+    'font-weight:600',
+    'color:#007600',
+    'background:#f0f9f0',
+    'border:1px solid #c3e6c3',
+    'border-radius:3px',
+    'padding:4px 10px',
+    'margin:4px 8px',
+    'vertical-align:middle',
+    'white-space:nowrap',
+  ].join(';'));
+  btn.addEventListener('click', sortByUnitPrice);
+  anchor.insertAdjacentElement('beforebegin', btn);
+}
+
+// ─── Product detail page logic ────────────────────────────────────────────────
+
+function processDetailPage() {
+  // If Amazon already shows a unit price, bail out
+  if (document.getElementById('unitPrice') ||
+    document.querySelector('[data-unit-price]')) return;
+
+  // Price – try several selectors in priority order
+  const priceSelectors = [
+    '#apex_price span.a-offscreen',
+    '#corePriceDisplay_desktop_feature_div span.a-offscreen',
+    '#apex_offerDisplay_desktop span.a-offscreen',
+    'span.a-price.aok-align-center span.a-offscreen',
+    'span.a-price span.a-offscreen',
+  ];
+  let priceText = null;
+  let priceEl = null;
+  for (const sel of priceSelectors) {
+    const el = document.querySelector(sel);
+    if (el && el.textContent.trim()) { priceEl = el; priceText = el.textContent; break; }
+  }
+  if (!priceText) return;
+
+  // Title
+  const titleEl = document.getElementById('productTitle');
+  if (!titleEl) return;
+  const titleText = titleEl.textContent;
+
+  const result = amazonConverter(priceText, titleText);
+  if (!result) return;
+
+  // Inject into the price display block
+  const container = priceEl ? priceEl.closest('span.a-price') : null;
+  if (!container) return;
+  injectBadge(container, result);
+}
+
+// ─── Main runner ──────────────────────────────────────────────────────────────
+
+let debounceTimer = null;
+
+function run() {
+  const type = getPageType();
+  if (type === 'search') processSearchPage();
+  else if (type === 'detail') processDetailPage();
+}
+
+function debouncedRun() {
+  clearTimeout(debounceTimer);
+  debounceTimer = setTimeout(run, 600);
+}
+
+// Initial run
+run();
+
+// Re-run after Amazon's lazy rendering / infinite scroll mutations
+const observer = new MutationObserver(debouncedRun);
+observer.observe(document.body, { childList: true, subtree: true });
+
+// Re-run on SPA navigation (Amazon navigates without full page reloads)
+let lastUrl = location.href;
+new MutationObserver(() => {
+  if (location.href !== lastUrl) {
+    lastUrl = location.href;
+    debouncedRun();
+  }
+}).observe(document, { subtree: true, childList: true });
+
+// Also re-run on scroll (for infinite-scroll result pages)
+window.addEventListener('scroll', debouncedRun, { passive: true });
+
+// ─── Exports for unit testing ─────────────────────────────────────────────────
+
+if (typeof process === 'object' && typeof require === 'function') {
+  module.exports = { amazonConverter, processSearchPage, processDetailPage };
 }
