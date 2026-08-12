@@ -1,11 +1,27 @@
 // ==UserScript==
 // @name         Unit Price Helper – Amazon
-// @namespace    https://github.com/yzhu27/UnitPriceHelper/
+// @namespace    https://github.com/W-Floyd/UnitPriceHelper/
 // @version      1.1
 // @description  Automatically display unit price for items when shopping on Amazon.
+// @author       W-Floyd
+// @homepageURL  https://github.com/W-Floyd/UnitPriceHelper
+// @supportURL   https://github.com/W-Floyd/UnitPriceHelper/issues
+// @downloadURL  https://raw.githubusercontent.com/W-Floyd/UnitPriceHelper/main/userscript/UnitPriceHelper.user.js
+// @updateURL    https://raw.githubusercontent.com/W-Floyd/UnitPriceHelper/main/userscript/UnitPriceHelper.user.js
 // @match        https://www.amazon.com/*
 // @grant        none
 // ==/UserScript==
+
+/*
+ * Unit Price Helper - Amazon
+ *
+ * A fork of https://github.com/yzhu27/UnitPriceHelper by SE22 Group 7
+ * (Pinxiang Wang, Jiayuan Huang, Yuheng Zhu, Mengzhe Wang, Yiran Zhu),
+ * MIT License, Copyright (c) 2022 Yang. The original project is archived at
+ * https://doi.org/10.5281/zenodo.7151932
+ *
+ * This fork adds Amazon support and sorting by unit price.
+ */
 
 /*
  * Amazon DOM notes (as of 2024):
@@ -43,6 +59,103 @@ const UNIT_CANONICAL = {
   ea: 'ea', each: 'ea',
   'sq ft': 'sq ft', ft: 'ft',
 };
+
+// ─── Unit families ────────────────────────────────────────────────────────────
+
+/*
+ * Which base units unit prices are converted to before they are compared.
+ *   'us'     -> weight $/lb, volume $/fl oz, length $/ft, area $/sq ft
+ *   'metric' -> weight $/kg, volume $/L,     length $/m,  area $/sq m
+ * Counts are always per item. This only affects sorting; each badge still
+ * shows the unit the listing itself used.
+ */
+const UNIT_SYSTEM = 'us';
+
+/*
+ * Every unit expressed in one reference unit per family: grams, millilitres,
+ * items, millimetres, square millimetres. Two listings are only ever ranked
+ * against each other when they share a family, so $/fl oz is never compared
+ * with $/ct.
+ */
+const UNIT_DEFS = (() => {
+  const defs = {};
+  const define = (family, size, names) => {
+    names.forEach(name => { defs[name] = { family, size }; });
+  };
+
+  define('weight', 1, ['g', 'gr', 'gram', 'grams']);
+  define('weight', 1000, ['kg', 'kilogram', 'kilograms']);
+  define('weight', 28.349523125, ['oz', 'ounce', 'ounces']);
+  define('weight', 453.59237, ['lb', 'lbs', 'pound', 'pounds']);
+
+  define('volume', 1, ['ml', 'milliliter', 'milliliters']);
+  define('volume', 1000, ['l', 'liter', 'liters', 'litre', 'litres']);
+  define('volume', 29.5735295625, ['fl oz', 'fl. oz', 'floz', 'fluid ounce', 'fluid ounces']);
+  define('volume', 473.176473, ['pt', 'pint', 'pints']);
+  define('volume', 946.352946, ['qt', 'quart', 'quarts']);
+  define('volume', 3785.411784, ['gal', 'gallon', 'gallons']);
+
+  // 'pack' and 'pcs' canonicalize to 'ea' and 'ct', which mean the same thing
+  define('count', 1, ['ct', 'count', 'counts', 'ea', 'each', 'pack', 'packs', 'pk',
+    'pc', 'pcs', 'piece', 'pieces', 'unit', 'units', 'box', 'boxes', 'bag', 'bags',
+    'can', 'cans', 'bottle', 'bottles', 'roll', 'rolls', 'set', 'sets']);
+  define('count', 12, ['dozen', 'dozens']);
+
+  define('length', 25.4, ['in', 'inch', 'inches']);
+  define('length', 304.8, ['ft', 'foot', 'feet']);
+  define('length', 914.4, ['yd', 'yard', 'yards']);
+  define('length', 1000, ['m', 'meter', 'meters', 'metre', 'metres']);
+
+  define('area', 645.16, ['sq in']);
+  define('area', 92903.04, ['sq ft']);
+  define('area', 1000000, ['sq m']);
+
+  return defs;
+})();
+
+const BASE_UNITS = {
+  us: {
+    weight: { unit: 'lb', size: 453.59237 },
+    volume: { unit: 'fl oz', size: 29.5735295625 },
+    count: { unit: 'ea', size: 1 },
+    length: { unit: 'ft', size: 304.8 },
+    area: { unit: 'sq ft', size: 92903.04 },
+  },
+  metric: {
+    weight: { unit: 'kg', size: 1000 },
+    volume: { unit: 'L', size: 1000 },
+    count: { unit: 'ea', size: 1 },
+    length: { unit: 'm', size: 1000 },
+    area: { unit: 'sq m', size: 1000000 },
+  },
+};
+
+/** Resolves a raw or canonical unit string to its family definition. */
+function lookupUnit(rawUnit) {
+  if (typeof rawUnit !== 'string') return null;
+  // 'Fl. Oz.' and 'fl oz' have to collapse onto the same key
+  const key = rawUnit.toLowerCase().replace(/\./g, ' ').replace(/\s+/g, ' ').trim();
+  return UNIT_DEFS[key] || null;
+}
+
+/**
+ * Converts a price-per-unit into a price per configured base unit.
+ * Returns { family, unit, price }, or null when the unit is not comparable.
+ */
+function normalizeUnitPrice(price, rawUnit) {
+  const value = typeof price === 'string' ? parseFloat(price) : price;
+  if (typeof value !== 'number' || !isFinite(value) || value < 0) return null;
+
+  const def = lookupUnit(rawUnit);
+  if (!def) return null;
+
+  const base = (BASE_UNITS[UNIT_SYSTEM] || BASE_UNITS.us)[def.family];
+  return {
+    family: def.family,
+    unit: base.unit,
+    price: value * (base.size / def.size),
+  };
+}
 
 // ─── Page-type detection ──────────────────────────────────────────────────────
 
@@ -87,6 +200,11 @@ function amazonConverter(priceRaw, titleRaw) {
   return {
     finalPrice: Math.round(unitPrice * 1000) / 1000,
     finalUnit: canon,
+    // the matched unit before canonicalization, because UNIT_CANONICAL folds
+    // 'fl oz' and 'oz' toward display names and loses the volume/weight split
+    rawUnit: unit,
+    // unrounded, so sorting does not collapse ties between cheap-per-unit items
+    unitPrice,
   };
 }
 
@@ -149,39 +267,96 @@ function processSearchPage() {
 const SORT_BTN_ID = 'uph-sort-btn';
 let sortDirection = 'asc';
 
+/**
+ * The card's unit price normalized to a base unit, as { family, unit, price },
+ * or null when the listing has no comparable unit price.
+ */
 function getCardUnitPrice(card) {
   const badge = card.querySelector('.' + BADGE_CLASS);
   if (badge) {
-    const m = /\$([\d.]+)/.exec(badge.textContent);
-    if (m) return parseFloat(m[1]);
+    // badge reads "$3.99 / ea", so the unit comes back with the number
+    const m = /\$([\d.]+)\s*\/\s*(.+)$/.exec(badge.textContent.trim());
+    if (m) return normalizeUnitPrice(parseFloat(m[1]), m[2]);
   }
   const priceEl = card.querySelector('span.a-price > span.a-offscreen');
   const titleEl = card.querySelector('h2 a span, span.a-size-base-plus, span.a-text-normal, h2');
   if (!priceEl || !titleEl) return null;
+
   const result = amazonConverter(priceEl.textContent, titleEl.textContent);
-  return result ? result.finalPrice : null;
+  return result ? normalizeUnitPrice(result.unitPrice, result.rawUnit) : null;
+}
+
+/**
+ * Rearranges cards without disturbing anything else in the container. The slots
+ * the cards occupy are marked, the cards lifted out, then reinserted in the new
+ * order, so the results header, "More results" rows, sponsored slots and the
+ * pagination strip keep their positions instead of being left above the list.
+ */
+function reorderInPlace(container, currentCards, newOrder) {
+  const markers = currentCards.map(card => {
+    const marker = document.createComment('uph-slot');
+    container.insertBefore(marker, card);
+    return marker;
+  });
+  currentCards.forEach(card => container.removeChild(card));
+  newOrder.forEach((card, i) => container.insertBefore(card, markers[i]));
+  markers.forEach(marker => container.removeChild(marker));
+}
+
+/**
+ * Ranks one container's cards. Only the family shared by most listings on the
+ * page is ordered; anything in another family, or with no usable unit price,
+ * keeps its relative order and is parked after the ranked cards.
+ */
+function sortContainer(container, cards, dir) {
+  const entries = cards.map((card, i) => ({ card, i, unit: getCardUnitPrice(card) }));
+
+  const counts = {};
+  entries.forEach(e => {
+    if (e.unit) counts[e.unit.family] = (counts[e.unit.family] || 0) + 1;
+  });
+  const dominant = Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0];
+  if (!dominant) return 0;
+
+  const ranked = entries.filter(e => e.unit && e.unit.family === dominant);
+  const parked = entries.filter(e => !(e.unit && e.unit.family === dominant));
+
+  ranked.sort((a, b) => {
+    const delta = a.unit.price - b.unit.price;
+    // equal unit prices keep Amazon's own ordering
+    if (delta === 0) return a.i - b.i;
+    return dir === 'asc' ? delta : -delta;
+  });
+
+  reorderInPlace(container, cards, [...ranked, ...parked].map(e => e.card));
+  return ranked.length;
 }
 
 function sortByUnitPrice() {
   const cards = [...document.querySelectorAll('[data-component-type="s-search-result"]')];
-  if (!cards.length) return;
+  if (cards.length < 2) return 0;
 
-  const container = cards[0].parentElement;
   const dir = sortDirection;
 
-  cards
-    .map(card => ({ card, price: getCardUnitPrice(card) }))
-    .sort((a, b) => {
-      if (a.price === null && b.price === null) return 0;
-      if (a.price === null) return 1;
-      if (b.price === null) return -1;
-      return dir === 'asc' ? a.price - b.price : b.price - a.price;
-    })
-    .forEach(({ card }) => container.appendChild(card));
+  // group by parent: sponsored rows can sit in their own container, and moving a
+  // card between containers would tear it out of the layout it belongs to
+  const groups = new Map();
+  cards.forEach(card => {
+    const parent = card.parentElement;
+    if (!parent) return;
+    if (!groups.has(parent)) groups.set(parent, []);
+    groups.get(parent).push(card);
+  });
+
+  let ranked = 0;
+  groups.forEach((groupCards, container) => {
+    if (groupCards.length > 1) ranked += sortContainer(container, groupCards, dir);
+  });
 
   sortDirection = dir === 'asc' ? 'desc' : 'asc';
   const btn = document.getElementById(SORT_BTN_ID);
   if (btn) btn.textContent = `Unit Price ${dir === 'asc' ? '↑' : '↓'}`;
+  return ranked;
 }
 
 function injectSortButton() {
@@ -263,27 +438,47 @@ function debouncedRun() {
   debounceTimer = setTimeout(run, 600);
 }
 
-// Initial run
-run();
+// Loaded as a module by the test suite rather than injected into a page. Under
+// test the observers must not be attached: they would fire on the DOM the tests
+// build and re-run everything mid-assertion.
+const UNDER_TEST = typeof process === 'object' && typeof require === 'function';
 
-// Re-run after Amazon's lazy rendering / infinite scroll mutations
-const observer = new MutationObserver(debouncedRun);
-observer.observe(document.body, { childList: true, subtree: true });
+function start() {
+  // Initial run
+  run();
 
-// Re-run on SPA navigation (Amazon navigates without full page reloads)
-let lastUrl = location.href;
-new MutationObserver(() => {
-  if (location.href !== lastUrl) {
-    lastUrl = location.href;
-    debouncedRun();
-  }
-}).observe(document, { subtree: true, childList: true });
+  // Re-run after Amazon's lazy rendering / infinite scroll mutations
+  new MutationObserver(debouncedRun)
+    .observe(document.body, { childList: true, subtree: true });
 
-// Also re-run on scroll (for infinite-scroll result pages)
-window.addEventListener('scroll', debouncedRun, { passive: true });
+  // Re-run on SPA navigation (Amazon navigates without full page reloads)
+  let lastUrl = location.href;
+  new MutationObserver(() => {
+    if (location.href !== lastUrl) {
+      lastUrl = location.href;
+      debouncedRun();
+    }
+  }).observe(document, { subtree: true, childList: true });
+
+  // Also re-run on scroll (for infinite-scroll result pages)
+  window.addEventListener('scroll', debouncedRun, { passive: true });
+}
+
+if (!UNDER_TEST) start();
 
 // ─── Exports for unit testing ─────────────────────────────────────────────────
 
-if (typeof process === 'object' && typeof require === 'function') {
-  module.exports = { amazonConverter, processSearchPage, processDetailPage };
+if (UNDER_TEST) {
+  module.exports = {
+    amazonConverter,
+    processSearchPage,
+    processDetailPage,
+    lookupUnit,
+    normalizeUnitPrice,
+    getCardUnitPrice,
+    sortByUnitPrice,
+    injectSortButton,
+    reorderInPlace,
+    start,
+  };
 }
