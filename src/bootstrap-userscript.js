@@ -26,6 +26,8 @@ function getPageType() {
     const url = window.location.href;
     if (url.includes('/dp/') || url.includes('/gp/product/')) return 'detail';
     if (url.includes('/s?') || url.includes('/s/?') || url.includes('/search')) return 'search';
+    // /cart redirects to /gp/cart/view.html, but the script can load either
+    if (url.includes('/gp/cart/') || /\/cart\/?($|[?#])/.test(url)) return 'cart';
     return null;
 }
 
@@ -96,6 +98,14 @@ function processDetailPage() {
 }
 
 /**
+ * Badges every row of the cart, active items and saved for later alike, with the
+ * price of one item out of the pack it is sold in.
+ */
+function processCartPage() {
+    return eachCartRow(document, injectBadge);
+}
+
+/**
  * Ranks the listing by unit price, then flips direction for the next click.
  * Cards are grouped by container by rankAll, so a sponsored row rendered in its
  * own wrapper is never torn out of it.
@@ -134,6 +144,7 @@ function run() {
     const type = getPageType();
     if (type === 'search') processSearchPage();
     else if (type === 'detail') processDetailPage();
+    else if (type === 'cart') processCartPage();
 }
 
 function debouncedRun() {
@@ -176,6 +187,8 @@ if (UNDER_TEST) {
         amazonConverter,
         processSearchPage,
         processDetailPage,
+        processCartPage,
+        getPageType,
         lookupUnit,
         normalizeUnitPrice,
         getCardUnitPrice,

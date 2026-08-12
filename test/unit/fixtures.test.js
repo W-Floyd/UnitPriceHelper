@@ -98,7 +98,7 @@ describe('committed fixtures', function () {
         .filter((name) => fs.statSync(path.join(FIXTURE_DIR, name)).isFile());
 
     it('finds the saved pages the unit tests run against', function () {
-        expect(fixtures).to.include.members(['Amazon', 'Costco', 'HarrisTeeter', 'Target']);
+        expect(fixtures).to.include.members(['Amazon', 'AmazonCart', 'Costco', 'HarrisTeeter', 'Target']);
     });
 
     fixtures.forEach(function (name) {
@@ -108,8 +108,16 @@ describe('committed fixtures', function () {
         });
     });
 
-    it('ships no executable script in the Amazon capture', function () {
-        const html = fs.readFileSync(path.join(FIXTURE_DIR, 'Amazon'), 'utf8');
-        expect(html).to.not.contain('<script');
+    ['Amazon', 'AmazonCart'].forEach(function (name) {
+        it('ships no executable script in the ' + name + ' capture', function () {
+            const html = fs.readFileSync(path.join(FIXTURE_DIR, name), 'utf8');
+            expect(html).to.not.contain('<script');
+        });
+    });
+
+    it('strips the signed offer blob from every cart row', function () {
+        const html = fs.readFileSync(path.join(FIXTURE_DIR, 'AmazonCart'), 'utf8');
+        expect(html).to.contain('data-encoded-offering="REDACTED"');
+        expect(html).to.not.match(/encoded-offering="(?!REDACTED")/);
     });
 });

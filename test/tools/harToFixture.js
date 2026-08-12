@@ -20,7 +20,7 @@ const fs = require('fs');
 const { JSDOM } = require('jsdom');
 
 /** Attribute names whose values are redacted wherever they appear. */
-const SENSITIVE_ATTR = /csrf|token|session|customer|marketplace|nonce|signature|auth|ubid|deviceid|requestid|rctx|glow|crid|\bdib\b|\brid\b|\bsid\b|\bcid\b/i;
+const SENSITIVE_ATTR = /csrf|token|session|customer|marketplace|nonce|signature|auth|ubid|deviceid|requestid|rctx|glow|crid|offering|\bdib\b|\brid\b|\bsid\b|\bcid\b/i;
 /** JSON keys redacted inside any inline text that survives. */
 const SENSITIVE_KEY = /(csrf|token|session[-_]?id|customerid|marketplaceid|requestid|nonce|signature)/i;
 /**
@@ -147,6 +147,12 @@ const PII_PROBES = [
         }
     },
     { name: 'csrf token value', re: /csrf["'\s:=]+[A-Za-z0-9+/=_-]{16,}/i },
+    /*
+     * Every cart row carries a data-encoded-offering blob: a signed, percent
+     * encoded description of the offer this shopper was quoted. The percent
+     * escapes keep it out of isTokenLike's alphabet, so it needs its own probe.
+     */
+    { name: 'encoded offering blob', re: /encoded-offering="(?!REDACTED")[^"]+"/i },
     { name: 'session id value', re: /session[-_]?id["'\s:=]+[A-Za-z0-9-]{16,}/i },
     { name: 'bearer token', re: /bearer\s+[A-Za-z0-9._-]{20,}/i },
     {

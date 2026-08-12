@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Unit Price Helper – Amazon
 // @namespace    https://github.com/W-Floyd/UnitPriceHelper/
-// @version      1.2
-// @description  Automatically display unit price for items when shopping on Amazon.
+// @version      1.3
+// @description  Automatically display unit price for items when shopping on Amazon, on search results, product pages and in the cart.
 // @author       W-Floyd
 // @homepageURL  https://github.com/W-Floyd/UnitPriceHelper
 // @source       https://github.com/W-Floyd/UnitPriceHelper
@@ -337,6 +337,80 @@ function amazonConverter(priceRaw, titleRaw) {
         rawUnit: unit,
         unitPrice: unitPrice
     };
+}
+
+// ─── Amazon cart rows ─────────────────────────────────────────────────────────
+
+/*
+ * A cart row states its own price, title and quantity on the row element, so the
+ * cart is read from those attributes instead of by pairing price and title
+ * selectors across the page. The cart renders two lists, active items and saved
+ * for later, and pairing by document order across both would let a title from
+ * one list meet a price from the other.
+ */
+const CART_ROW_SELECTOR = '.sc-list-item[data-itemid]';
+/** The row's rendered price, which is also where its unit price tag belongs. */
+const CART_PRICE_SELECTOR = '.sc-item-price-block .a-price';
+/** Fallback title, for a row Amazon rendered without the attribute. */
+const CART_TITLE_SELECTOR = '.sc-item-product-title-cont .a-truncate-full, .sc-product-title';
+/**
+ * @property {Function}cartRowPrice The price of a single item on a cart row.
+ *          Both data-price and the rendered price are per item, and stay per
+ *          item when the quantity is above one: the line total appears only in
+ *          data-subtotal and in the order summary. The attribute is preferred
+ *          because it is the number Amazon itself computes with, already plain
+ *          and unformatted, and the rendered price is the fallback.
+ * @param {Element} row a cart row element
+ * @returns {string|null} the price as text, or null when the row shows none
+ */
+function cartRowPrice(row) {
+    var stated = parseFloat(row.getAttribute('data-price'));
+    if (isFinite(stated) && stated > 0) {
+        return String(stated);
+    }
+    var priceEl = row.querySelector(CART_PRICE_SELECTOR + ' .a-offscreen');
+    return priceEl == null ? null : priceEl.textContent;
+}
+/**
+ * @property {Function}cartRowTitle The product title of a cart row. Amazon
+ *          renders the title twice, in a full and a clipped copy, so the
+ *          attribute is read first rather than guessing which copy was matched.
+ * @param {Element} row a cart row element
+ * @returns {string|null} the title, or null when the row carries none
+ */
+function cartRowTitle(row) {
+    var stated = row.getAttribute('data-producttitle');
+    if (stated) {
+        return stated;
+    }
+    var titleEl = row.querySelector(CART_TITLE_SELECTOR);
+    return titleEl == null ? null : titleEl.textContent;
+}
+/**
+ * @property {Function}eachCartRow Converts every row of the cart and hands each
+ *          result back with the element its tag belongs on. Saved-for-later rows
+ *          are included: they are the ones being compared before buying.
+ * @param {Document} doc the cart document
+ * @param {Function} visit receives (container, convertedResult) per priced row
+ * @returns {number} how many rows produced a unit price
+ */
+function eachCartRow(doc, visit) {
+    var tagged = 0;
+    doc.querySelectorAll(CART_ROW_SELECTOR).forEach(function (row) {
+        var price = cartRowPrice(row);
+        var title = cartRowTitle(row);
+        if (!price || !title) {
+            return;
+        }
+        var result = amazonConverter(price, title);
+        var container = row.querySelector(CART_PRICE_SELECTOR);
+        if (result == null || container == null) {
+            return;
+        }
+        visit(container, result);
+        tagged++;
+    });
+    return tagged;
 }
 
 // ─── Product card discovery ───────────────────────────────────────────────────
@@ -690,6 +764,8 @@ function getPageType() {
     const url = window.location.href;
     if (url.includes('/dp/') || url.includes('/gp/product/')) return 'detail';
     if (url.includes('/s?') || url.includes('/s/?') || url.includes('/search')) return 'search';
+    // /cart redirects to /gp/cart/view.html, but the script can load either
+    if (url.includes('/gp/cart/') || /\/cart\/?($|[?#])/.test(url)) return 'cart';
     return null;
 }
 
@@ -760,6 +836,14 @@ function processDetailPage() {
 }
 
 /**
+ * Badges every row of the cart, active items and saved for later alike, with the
+ * price of one item out of the pack it is sold in.
+ */
+function processCartPage() {
+    return eachCartRow(document, injectBadge);
+}
+
+/**
  * Ranks the listing by unit price, then flips direction for the next click.
  * Cards are grouped by container by rankAll, so a sponsored row rendered in its
  * own wrapper is never torn out of it.
@@ -798,6 +882,7 @@ function run() {
     const type = getPageType();
     if (type === 'search') processSearchPage();
     else if (type === 'detail') processDetailPage();
+    else if (type === 'cart') processCartPage();
 }
 
 function debouncedRun() {
@@ -840,6 +925,8 @@ if (UNDER_TEST) {
         amazonConverter,
         processSearchPage,
         processDetailPage,
+        processCartPage,
+        getPageType,
         lookupUnit,
         normalizeUnitPrice,
         getCardUnitPrice,

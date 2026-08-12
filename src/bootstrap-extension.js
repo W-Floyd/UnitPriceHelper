@@ -65,6 +65,17 @@ const RULE_SET = {
         website_type: 'static',
         sortable: true
     },
+    /*
+     * The cart states each row's price and title on the row element, so it is
+     * scanned by its own function and carries none of the selectors the
+     * selector-pairing scan in addListPriceTips reads.
+     */
+    'https://www.amazon.com/gp/cart/': {
+        scan: addAmazonCartTips,
+        website_type: 'live',
+        //the shopper chose this order, so leave it alone
+        sortable: false
+    },
     'https://www.wholefoodsmarket.com/search': {
         price_label: "span[class=regular_price]",
         capacity_label: "h2[data-testid=product-tile-name]",
@@ -82,7 +93,8 @@ const TARGET_URL_PREFIX = [
     'https://www.target.com/s',
     'https://www.wholefoodsmarket.com/search',
     'https://www.harristeeter.com/pl/',
-    'https://www.amazon.com/s'
+    'https://www.amazon.com/s',
+    'https://www.amazon.com/gp/cart/'
 ];
 /** Items recorded by the most recent addListPriceTips() scan. */
 var COLLECTED_ITEMS = [];
@@ -105,6 +117,11 @@ var RESORT_TIMER = null;
                 if (rule.sortable) {
                     injectSortOption();
                 }
+            } else if (rule.website_type == 'live') {
+                //server rendered, so tag it now, and again after each of the
+                //re-renders the site does in place, such as a cart quantity change
+                rule.scan();
+                watchForRerenders(TARGET_URL_PREFIX[i]);
             } else if (rule.website_type == 'dynamic') {
                 window.addEventListener("wheel", event => {
                     addListPriceTips(TARGET_URL_PREFIX[i]);
@@ -252,6 +269,24 @@ function appendForAmazon(convertedResult, index) {
     container.appendChild(tip);
 }
 /**
+ * @property {Function}addAmazonCartTips Tags every row of the Amazon cart with
+ *          the price of one item out of the pack it is sold in. Saved-for-later
+ *          rows are tagged too: those are the ones being compared before buying.
+ * @returns {number} how many rows were tagged
+ */
+function addAmazonCartTips() {
+    return eachCartRow(document, function (container, convertedResult) {
+        if (container.querySelector('.unit-price-tip') != null) {
+            return;
+        }
+        var tip = document.createElement('span');
+        tip.className = 'unit-price-tip';
+        tip.style = 'font-size: 12px; color: #565959; margin-left: 6px;';
+        tip.textContent = '[$' + convertedResult.finalPrice + ' / ' + convertedResult.finalUnit + ']';
+        container.appendChild(tip);
+    });
+}
+/**
  * @property {Function}sortByUnitPrice Sorts every grid found in the last scan.
  * @param {Object} options {descending} to invert the ranking
  * @returns {number} total number of tiles ranked
@@ -366,7 +401,15 @@ function watchForRerenders(url_prefix) {
         }
         clearTimeout(RESORT_TIMER);
         RESORT_TIMER = setTimeout(function () {
-            addListPriceTips(url_prefix);
+            var rule = RULE_SET[url_prefix];
+            if (rule.scan) {
+                rule.scan();
+            } else {
+                addListPriceTips(url_prefix);
+            }
+            if (!rule.sortable) {
+                return;
+            }
             injectSortOption();
             if (UNIT_SORT_ACTIVE) {
                 sortByUnitPrice({ descending: UNIT_SORT_DESCENDING });
@@ -385,6 +428,10 @@ if (typeof process === "object" && typeof require === "function") {
         appendForCostco,
         appendForTarget,
         appendForAmazon,
+        addAmazonCartTips,
+        eachCartRow,
+        cartRowPrice,
+        cartRowTitle,
         lookupUnit,
         normalizeUnitPrice,
         parseProvidedUnitPrice,

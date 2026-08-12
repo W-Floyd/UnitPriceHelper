@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Unit Price Helper – Amazon
 // @namespace    https://github.com/W-Floyd/UnitPriceHelper/
-// @version      1.2
-// @description  Automatically display unit price for items when shopping on Amazon.
+// @version      1.3
+// @description  Automatically display unit price for items when shopping on Amazon, on search results, product pages and in the cart.
 // @author       W-Floyd
 // @homepageURL  https://github.com/W-Floyd/UnitPriceHelper
 // @source       https://github.com/W-Floyd/UnitPriceHelper

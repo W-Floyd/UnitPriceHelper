@@ -324,6 +324,80 @@ function amazonConverter(priceRaw, titleRaw) {
     };
 }
 
+// ─── Amazon cart rows ─────────────────────────────────────────────────────────
+
+/*
+ * A cart row states its own price, title and quantity on the row element, so the
+ * cart is read from those attributes instead of by pairing price and title
+ * selectors across the page. The cart renders two lists, active items and saved
+ * for later, and pairing by document order across both would let a title from
+ * one list meet a price from the other.
+ */
+const CART_ROW_SELECTOR = '.sc-list-item[data-itemid]';
+/** The row's rendered price, which is also where its unit price tag belongs. */
+const CART_PRICE_SELECTOR = '.sc-item-price-block .a-price';
+/** Fallback title, for a row Amazon rendered without the attribute. */
+const CART_TITLE_SELECTOR = '.sc-item-product-title-cont .a-truncate-full, .sc-product-title';
+/**
+ * @property {Function}cartRowPrice The price of a single item on a cart row.
+ *          Both data-price and the rendered price are per item, and stay per
+ *          item when the quantity is above one: the line total appears only in
+ *          data-subtotal and in the order summary. The attribute is preferred
+ *          because it is the number Amazon itself computes with, already plain
+ *          and unformatted, and the rendered price is the fallback.
+ * @param {Element} row a cart row element
+ * @returns {string|null} the price as text, or null when the row shows none
+ */
+function cartRowPrice(row) {
+    var stated = parseFloat(row.getAttribute('data-price'));
+    if (isFinite(stated) && stated > 0) {
+        return String(stated);
+    }
+    var priceEl = row.querySelector(CART_PRICE_SELECTOR + ' .a-offscreen');
+    return priceEl == null ? null : priceEl.textContent;
+}
+/**
+ * @property {Function}cartRowTitle The product title of a cart row. Amazon
+ *          renders the title twice, in a full and a clipped copy, so the
+ *          attribute is read first rather than guessing which copy was matched.
+ * @param {Element} row a cart row element
+ * @returns {string|null} the title, or null when the row carries none
+ */
+function cartRowTitle(row) {
+    var stated = row.getAttribute('data-producttitle');
+    if (stated) {
+        return stated;
+    }
+    var titleEl = row.querySelector(CART_TITLE_SELECTOR);
+    return titleEl == null ? null : titleEl.textContent;
+}
+/**
+ * @property {Function}eachCartRow Converts every row of the cart and hands each
+ *          result back with the element its tag belongs on. Saved-for-later rows
+ *          are included: they are the ones being compared before buying.
+ * @param {Document} doc the cart document
+ * @param {Function} visit receives (container, convertedResult) per priced row
+ * @returns {number} how many rows produced a unit price
+ */
+function eachCartRow(doc, visit) {
+    var tagged = 0;
+    doc.querySelectorAll(CART_ROW_SELECTOR).forEach(function (row) {
+        var price = cartRowPrice(row);
+        var title = cartRowTitle(row);
+        if (!price || !title) {
+            return;
+        }
+        var result = amazonConverter(price, title);
+        var container = row.querySelector(CART_PRICE_SELECTOR);
+        if (result == null || container == null) {
+            return;
+        }
+        visit(container, result);
+        tagged++;
+    });
+    return tagged;
+}
+
 // ─── Product card discovery ───────────────────────────────────────────────────
 
 /**
@@ -714,6 +788,17 @@ const RULE_SET = {
         website_type: 'static',
         sortable: true
     },
+    /*
+     * The cart states each row's price and title on the row element, so it is
+     * scanned by its own function and carries none of the selectors the
+     * selector-pairing scan in addListPriceTips reads.
+     */
+    'https://www.amazon.com/gp/cart/': {
+        scan: addAmazonCartTips,
+        website_type: 'live',
+        //the shopper chose this order, so leave it alone
+        sortable: false
+    },
     'https://www.wholefoodsmarket.com/search': {
         price_label: "span[class=regular_price]",
         capacity_label: "h2[data-testid=product-tile-name]",
@@ -731,7 +816,8 @@ const TARGET_URL_PREFIX = [
     'https://www.target.com/s',
     'https://www.wholefoodsmarket.com/search',
     'https://www.harristeeter.com/pl/',
-    'https://www.amazon.com/s'
+    'https://www.amazon.com/s',
+    'https://www.amazon.com/gp/cart/'
 ];
 /** Items recorded by the most recent addListPriceTips() scan. */
 var COLLECTED_ITEMS = [];
@@ -754,6 +840,11 @@ var RESORT_TIMER = null;
                 if (rule.sortable) {
                     injectSortOption();
                 }
+            } else if (rule.website_type == 'live') {
+                //server rendered, so tag it now, and again after each of the
+                //re-renders the site does in place, such as a cart quantity change
+                rule.scan();
+                watchForRerenders(TARGET_URL_PREFIX[i]);
             } else if (rule.website_type == 'dynamic') {
                 window.addEventListener("wheel", event => {
                     addListPriceTips(TARGET_URL_PREFIX[i]);
@@ -901,6 +992,24 @@ function appendForAmazon(convertedResult, index) {
     container.appendChild(tip);
 }
 /**
+ * @property {Function}addAmazonCartTips Tags every row of the Amazon cart with
+ *          the price of one item out of the pack it is sold in. Saved-for-later
+ *          rows are tagged too: those are the ones being compared before buying.
+ * @returns {number} how many rows were tagged
+ */
+function addAmazonCartTips() {
+    return eachCartRow(document, function (container, convertedResult) {
+        if (container.querySelector('.unit-price-tip') != null) {
+            return;
+        }
+        var tip = document.createElement('span');
+        tip.className = 'unit-price-tip';
+        tip.style = 'font-size: 12px; color: #565959; margin-left: 6px;';
+        tip.textContent = '[$' + convertedResult.finalPrice + ' / ' + convertedResult.finalUnit + ']';
+        container.appendChild(tip);
+    });
+}
+/**
  * @property {Function}sortByUnitPrice Sorts every grid found in the last scan.
  * @param {Object} options {descending} to invert the ranking
  * @returns {number} total number of tiles ranked
@@ -1015,7 +1124,15 @@ function watchForRerenders(url_prefix) {
         }
         clearTimeout(RESORT_TIMER);
         RESORT_TIMER = setTimeout(function () {
-            addListPriceTips(url_prefix);
+            var rule = RULE_SET[url_prefix];
+            if (rule.scan) {
+                rule.scan();
+            } else {
+                addListPriceTips(url_prefix);
+            }
+            if (!rule.sortable) {
+                return;
+            }
             injectSortOption();
             if (UNIT_SORT_ACTIVE) {
                 sortByUnitPrice({ descending: UNIT_SORT_DESCENDING });
@@ -1034,6 +1151,10 @@ if (typeof process === "object" && typeof require === "function") {
         appendForCostco,
         appendForTarget,
         appendForAmazon,
+        addAmazonCartTips,
+        eachCartRow,
+        cartRowPrice,
+        cartRowTitle,
         lookupUnit,
         normalizeUnitPrice,
         parseProvidedUnitPrice,
