@@ -2,12 +2,17 @@
 
 # Unit Price Helper
 
-![GitHub Contributor](https://img.shields.io/github/contributors/yzhu27/UnitPriceHelper)
-![license](https://img.shields.io/github/license/yzhu27/unitpricehelper)
-![language](https://img.shields.io/github/languages/top/yzhu27/unitpricehelper)
+![GitHub Contributor](https://img.shields.io/github/contributors/W-Floyd/UnitPriceHelper)
+![license](https://img.shields.io/github/license/W-Floyd/unitpricehelper)
+![language](https://img.shields.io/github/languages/top/W-Floyd/unitpricehelper)
 [![DeepScan grade](https://deepscan.io/api/teams/19191/projects/22531/branches/667106/badge/grade.svg)](https://deepscan.io/dashboard#view=project&tid=19191&pid=22531&bid=667106)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.7151932.svg)](https://doi.org/10.5281/zenodo.7151932)
-![GitHub Build](https://img.shields.io/github/workflow/status/yzhu27/UnitPriceHelper/run%20unit%20tests)
+![GitHub Build](https://img.shields.io/github/workflow/status/W-Floyd/UnitPriceHelper/run%20unit%20tests)
+
+> **This is a fork** of [yzhu27/UnitPriceHelper](https://github.com/yzhu27/UnitPriceHelper), originally
+> created by SE22 Group 7. It adds Amazon support and sorting by unit price. The DOI and DeepScan
+> badges above refer to the original project. See [Attribution](#attribution).
+
 ## 
 Unit Price Helper is an Google Chrome extension that allows to display the prices per unit for the products on multiple shopping sites, including Harris Teeter, Costco and Target.
 
@@ -18,10 +23,10 @@ Online shopping sites give us more choices of products, but to some extent, onli
 
 ## Features
 - Display unit price tags on listing pages.
-<p align="center"><img width="700" src="https://raw.githubusercontent.com/yzhu27/UnitPriceHelper/main/images/feature_1.png"></p>
+<p align="center"><img width="700" src="https://raw.githubusercontent.com/W-Floyd/UnitPriceHelper/main/images/feature_1.png"></p>
 
 - Display unit price tags on product description pages.
-<p align="center"><img width="700" src="https://raw.githubusercontent.com/yzhu27/UnitPriceHelper/main/images/feature_3.png"></p>
+<p align="center"><img width="700" src="https://raw.githubusercontent.com/W-Floyd/UnitPriceHelper/main/images/feature_3.png"></p>
 
 
 ## Supported Websites
@@ -48,17 +53,17 @@ More will be supported in the future...
 ### Manually install
 - Git clone this repository.
 ```
-git clone https://github.com/yzhu27/UnitPriceHelper.git
+git clone https://github.com/W-Floyd/UnitPriceHelper.git
 ```
 - Open Google Chrome browser, click upper right three-dot "More" button $\rightarrow$ "More Tools" $\rightarrow$ "Extensions".
-<p align="center"><img width="700" src="https://raw.githubusercontent.com/yzhu27/UnitPriceHelper/main/images/install_1.png"></p>
+<p align="center"><img width="700" src="https://raw.githubusercontent.com/W-Floyd/UnitPriceHelper/main/images/install_1.png"></p>
 
 - Turn on "Developer mode", then choose "Load unpacked".
-<p align="center"><img width="700" src="https://raw.githubusercontent.com/yzhu27/UnitPriceHelper/main/images/install_2.png"></p>
+<p align="center"><img width="700" src="https://raw.githubusercontent.com/W-Floyd/UnitPriceHelper/main/images/install_2.png"></p>
 
 - Select <mark>**extension**<mark> folder in the UnitPriceHelper folder
   <p float="left">
-  <img src="https://raw.githubusercontent.com/yzhu27/UnitPriceHelper/main/images/install_3.png" width="450" /><img src="https://raw.githubusercontent.com/yzhu27/UnitPriceHelper/main/images/install_4.png" width="450" /> 
+  <img src="https://raw.githubusercontent.com/W-Floyd/UnitPriceHelper/main/images/install_3.png" width="450" /><img src="https://raw.githubusercontent.com/W-Floyd/UnitPriceHelper/main/images/install_4.png" width="450" /> 
   </p>
 - Start your online shopping!
 
@@ -66,7 +71,7 @@ git clone https://github.com/yzhu27/UnitPriceHelper.git
   
 > **Note**
 > 1) Make sure you allow the extension to read and change this page.
-> <p align="center"><img width="450" src="https://raw.githubusercontent.com/yzhu27/UnitPriceHelper/main/images/install_5.png"></p>
+> <p align="center"><img width="450" src="https://raw.githubusercontent.com/W-Floyd/UnitPriceHelper/main/images/install_5.png"></p>
 > 2) If the unit price tags doesn't appear, try to refresh your page.
 
 ## Languages
@@ -104,12 +109,41 @@ git clone https://github.com/yzhu27/UnitPriceHelper.git
 
 - [DeepScan](https://deepscan.io/dashboard#view=project&tid=19191&pid=22531&bid=667106)
 
-<img width="1427" alt="deepScan" src="https://raw.githubusercontent.com/yzhu27/UnitPriceHelper/main/images/deepscan.png">
+<img width="1427" alt="deepScan" src="https://raw.githubusercontent.com/W-Floyd/UnitPriceHelper/main/images/deepscan.png">
 
 ## Contributors
-**SE22 Group 7**
+
+**Original authors — SE22 Group 7** ([yzhu27/UnitPriceHelper](https://github.com/yzhu27/UnitPriceHelper))
 - Pinxiang Wang
 - Jiayuan Huang
 - Yuheng Zhu
 - Mengzhe Wang
 - Yiran Zhu
+
+**This fork**
+- [W-Floyd](https://github.com/W-Floyd)
+
+## Attribution
+
+This project is a fork of **[yzhu27/UnitPriceHelper](https://github.com/yzhu27/UnitPriceHelper)**,
+created by SE22 Group 7 (NC State University) and released under the MIT License,
+Copyright (c) 2022 Yang. That notice is retained in [LICENSE](./LICENSE), alongside
+Copyright (c) 2026 William Floyd for the changes made in this fork. The project
+remains MIT licensed.
+
+The original work is archived with a DOI:
+
+- Zhu, Y., Wang, P., Huang, J., Wang, M., & Zhu, Y. *UnitPriceHelper*.
+  [10.5281/zenodo.7151932](https://doi.org/10.5281/zenodo.7151932)
+
+Everything in this repository that predates the fork — the extension architecture, the
+Harris Teeter / Costco / Target converters, the test fixtures, the documentation and the
+introduction video — is the original authors' work.
+
+Changes made in this fork:
+
+- Amazon support (listing and detail pages) in the userscript and extension
+- Sorting by unit price, with unit-family normalization so `$/fl oz` is never
+  ranked against `$/count`
+- A HAR-to-fixture tool that strips personal data from captured pages
+- Unit tests covering the above

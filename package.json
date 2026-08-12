@@ -1,4 +1,15 @@
 {
+  "name": "unitpricehelper",
+  "description": "Browser extension and userscript that shows unit prices while shopping, and sorts listings by them.",
+  "license": "MIT",
+  "homepage": "https://github.com/W-Floyd/UnitPriceHelper",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/W-Floyd/UnitPriceHelper.git"
+  },
+  "bugs": {
+    "url": "https://github.com/W-Floyd/UnitPriceHelper/issues"
+  },
   "devDependencies": {
     "chai": "^4.3.6",
     "chai-dom": "^1.11.0",
@@ -11,6 +22,7 @@
   },
   "scripts": {
     "test:unit": "nyc mocha test/unit",
+    "fixture:from-har": "node --max-old-space-size=6144 test/tools/harToFixture.js",
     "make-badges": "istanbul-badges-readme"
   },
   "nyc": {
