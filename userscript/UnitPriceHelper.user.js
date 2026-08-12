@@ -14,414 +14,780 @@
 // ==/UserScript==
 
 /*
- * Unit Price Helper - Amazon
+ * GENERATED FILE - do not edit.
  *
- * A fork of https://github.com/yzhu27/UnitPriceHelper by SE22 Group 7
- * (Pinxiang Wang, Jiayuan Huang, Yuheng Zhu, Mengzhe Wang, Yiran Zhu),
- * MIT License, Copyright (c) 2022 Yang. The original project is archived at
- * https://doi.org/10.5281/zenodo.7151932
- *
- * This fork adds Amazon support and sorting by unit price.
+ * Built from src/ by tools/build.js. Edit the sources there and run
+ * `npm run build`. CI checks that this file matches its sources.
  */
 
 /*
- * Amazon DOM notes (as of 2024):
+ * Unit Price Helper - shared core
  *
- * Search/listing pages  (/s?k=...)
- *   Price:  span.a-price > span.a-offscreen         e.g. "$3.49"
- *   Title:  span.a-size-base-plus, h2 a span        e.g. "Bounty Paper Towels, 6 Count"
+ * Single source of truth for both distribution targets. This file contains no
+ * bootstrap: it defines configuration, converters, unit normalization, product
+ * card discovery, ranking and sort-control placement, and nothing that touches
+ * the page on load. `tools/build.js` concatenates it with one of the bootstraps
+ * in src/ to produce extension/content_script.js and the userscript.
  *
- * Product detail pages  (/dp/...)
- *   Price:  span.a-price.aok-align-center span.a-offscreen  (main price)
- *           OR  #corePriceDisplay_desktop_feature_div span.a-offscreen
- *   Title:  #productTitle
- *   Unit:   #unitCount, #unit_count_text, .unit-count-buybox  (when shown)
- *           OR parsed from title / bullet points
- *
- * Amazon sometimes already shows "($X.XX / Count)" in:
- *   #unitPrice  or  span[data-unit-price]
- * We skip items where that element is already present.
- *
- * Because Amazon renders content dynamically (React + lazy loading),
- * we use a MutationObserver to re-run after DOM mutations settle.
+ * Everything here is plain script scope, no imports, because both targets load
+ * concatenated scripts rather than modules.
  */
 
-const REGEX = {
-  unit: 'gal|fl\\.?\\s*oz|oz|kg|lbs?|qt|ml|l(?=\\b)|ct|count|pack|pk|pcs?|pieces?|ea|each|sq\\s*ft|ft',
-  float: '\\d+\\.?\\d*(?:\\s*-\\s*\\d+\\.?\\d*)?',
-};
+// ─── Configuration ────────────────────────────────────────────────────────────
 
+/*
+ * Base units that unit prices are converted to before they are compared.
+ *   'us'     -> weight $/lb, volume $/fl oz, length $/ft, area $/sq ft
+ *   'metric' -> weight $/kg, volume $/L,     length $/m,  area $/sq m
+ * Counts are always per item. This only affects ranking; each price tag still
+ * shows the unit the listing itself used.
+ */
+var UNIT_SYSTEM = 'us';
+/** Default ranking direction for the injected sort control. */
+var UNIT_SORT_DESCENDING = false;
+
+// ─── Unit vocabulary ──────────────────────────────────────────────────────────
+
+/*
+ * Patterns used by costcoConverter, which Costco and Target share. Left exactly
+ * as they were: these strings decide how existing sites parse their titles, and
+ * widening them changes behaviour well beyond Amazon.
+ */
+const REGEX = {
+    unit: 'gal|g|kg|lbs|lb|fl oz|oz|qt|fl. oz|ml|litter|Litter|l|L',
+    //longest alternatives first so '5pcs' matches 'pcs' rather than stopping at 'pc'.
+    //Amazon sellers write quantities as '5PCS', '3Pack', '6-Pack' and '1Set'.
+    quant: 'packs|pack|counts|count|pcs|pc|sets|set|ct|pk',
+    float: "\\d+\\.?\\d*?(?:\\s*-\\s*\\d+\\.?\\d*?)?"
+};
+/** Patterns used by amazonConverter, which has to cope with freeform titles. */
+const REGEX_AMAZON = {
+    unit: 'gal|fl\\.?\\s*oz|oz|kg|lbs?|qt|ml|l(?=\\b)|ct|count|pack|pk|pcs?|pieces?|ea|each|sq\\s*ft|ft',
+    float: '\\d+\\.?\\d*(?:\\s*-\\s*\\d+\\.?\\d*)?'
+};
+/** Display names, so '3 pk' and '3 pack' read the same on the page. */
 const UNIT_CANONICAL = {
-  gal: 'gal', oz: 'oz', 'fl oz': 'fl oz', 'fl. oz': 'fl oz',
-  kg: 'kg', lbs: 'lb', lb: 'lb', qt: 'qt',
-  ml: 'ml', l: 'L',
-  ct: 'ct', count: 'ct', pack: 'ea', pk: 'ea',
-  pcs: 'ct', pc: 'ct', piece: 'ct', pieces: 'ct',
-  ea: 'ea', each: 'ea',
-  'sq ft': 'sq ft', ft: 'ft',
+    gal: 'gal', oz: 'oz', 'fl oz': 'fl oz', 'fl. oz': 'fl oz',
+    kg: 'kg', lbs: 'lb', lb: 'lb', qt: 'qt',
+    ml: 'ml', l: 'L',
+    ct: 'ct', count: 'ct', pack: 'ea', pk: 'ea',
+    pcs: 'ct', pc: 'ct', piece: 'ct', pieces: 'ct',
+    ea: 'ea', each: 'ea',
+    'sq ft': 'sq ft', ft: 'ft'
 };
 
 // ─── Unit families ────────────────────────────────────────────────────────────
 
 /*
- * Which base units unit prices are converted to before they are compared.
- *   'us'     -> weight $/lb, volume $/fl oz, length $/ft, area $/sq ft
- *   'metric' -> weight $/kg, volume $/L,     length $/m,  area $/sq m
- * Counts are always per item. This only affects sorting; each badge still
- * shows the unit the listing itself used.
+ * Every unit either converter can emit, expressed in one reference unit per
+ * family: grams, millilitres, items, millimetres, square millimetres. Two
+ * listings are only ever ranked against each other when they share a family,
+ * so $/fl oz is never compared with $/count.
  */
-const UNIT_SYSTEM = 'us';
+const UNIT_DEFS = (function () {
+    var defs = {};
+    function define(family, size, names) {
+        names.forEach(function (name) { defs[name] = { family: family, size: size }; });
+    }
+    define('weight', 0.001, ['mg']);
+    define('weight', 1, ['g', 'gr', 'gram', 'grams']);
+    define('weight', 1000, ['kg', 'kilogram', 'kilograms']);
+    define('weight', 28.349523125, ['oz', 'ounce', 'ounces']);
+    define('weight', 453.59237, ['lb', 'lbs', 'pound', 'pounds']);
 
-/*
- * Every unit expressed in one reference unit per family: grams, millilitres,
- * items, millimetres, square millimetres. Two listings are only ever ranked
- * against each other when they share a family, so $/fl oz is never compared
- * with $/ct.
- */
-const UNIT_DEFS = (() => {
-  const defs = {};
-  const define = (family, size, names) => {
-    names.forEach(name => { defs[name] = { family, size }; });
-  };
+    define('volume', 1, ['ml', 'milliliter', 'milliliters', 'millilitre', 'millilitres']);
+    //'litter' is a misspelling the REGEX table above already accepts
+    define('volume', 1000, ['l', 'liter', 'liters', 'litre', 'litres', 'litter']);
+    define('volume', 29.5735295625, ['fl oz', 'fl ozs', 'floz', 'fluid ounce', 'fluid ounces']);
+    define('volume', 473.176473, ['pt', 'pint', 'pints']);
+    define('volume', 946.352946, ['qt', 'quart', 'quarts']);
+    define('volume', 3785.411784, ['gal', 'gallon', 'gallons']);
 
-  define('weight', 1, ['g', 'gr', 'gram', 'grams']);
-  define('weight', 1000, ['kg', 'kilogram', 'kilograms']);
-  define('weight', 28.349523125, ['oz', 'ounce', 'ounces']);
-  define('weight', 453.59237, ['lb', 'lbs', 'pound', 'pounds']);
+    //'pack' and 'pcs' canonicalize to 'ea' and 'ct', which mean the same thing
+    define('count', 1, ['ct', 'count', 'counts', 'ea', 'each', 'pack', 'packs', 'pk',
+        'pkg', 'pc', 'pcs', 'piece', 'pieces', 'unit', 'units', 'box', 'boxes', 'bag',
+        'bags', 'can', 'cans', 'bottle', 'bottles', 'roll', 'rolls', 'set', 'sets',
+        'suit', 'suits']);
+    define('count', 12, ['dozen', 'dozens']);
 
-  define('volume', 1, ['ml', 'milliliter', 'milliliters']);
-  define('volume', 1000, ['l', 'liter', 'liters', 'litre', 'litres']);
-  define('volume', 29.5735295625, ['fl oz', 'fl. oz', 'floz', 'fluid ounce', 'fluid ounces']);
-  define('volume', 473.176473, ['pt', 'pint', 'pints']);
-  define('volume', 946.352946, ['qt', 'quart', 'quarts']);
-  define('volume', 3785.411784, ['gal', 'gallon', 'gallons']);
+    define('length', 25.4, ['in', 'inch', 'inches']);
+    define('length', 304.8, ['ft', 'foot', 'feet']);
+    define('length', 914.4, ['yd', 'yard', 'yards']);
+    define('length', 1000, ['m', 'meter', 'meters', 'metre', 'metres']);
 
-  // 'pack' and 'pcs' canonicalize to 'ea' and 'ct', which mean the same thing
-  define('count', 1, ['ct', 'count', 'counts', 'ea', 'each', 'pack', 'packs', 'pk',
-    'pc', 'pcs', 'piece', 'pieces', 'unit', 'units', 'box', 'boxes', 'bag', 'bags',
-    'can', 'cans', 'bottle', 'bottles', 'roll', 'rolls', 'set', 'sets']);
-  define('count', 12, ['dozen', 'dozens']);
-
-  define('length', 25.4, ['in', 'inch', 'inches']);
-  define('length', 304.8, ['ft', 'foot', 'feet']);
-  define('length', 914.4, ['yd', 'yard', 'yards']);
-  define('length', 1000, ['m', 'meter', 'meters', 'metre', 'metres']);
-
-  define('area', 645.16, ['sq in']);
-  define('area', 92903.04, ['sq ft']);
-  define('area', 1000000, ['sq m']);
-
-  return defs;
+    define('area', 645.16, ['sq in']);
+    define('area', 92903.04, ['sq ft']);
+    define('area', 1000000, ['sq m']);
+    return defs;
 })();
-
+/** The unit each family is reported in, per configured system. */
 const BASE_UNITS = {
-  us: {
-    weight: { unit: 'lb', size: 453.59237 },
-    volume: { unit: 'fl oz', size: 29.5735295625 },
-    count: { unit: 'ea', size: 1 },
-    length: { unit: 'ft', size: 304.8 },
-    area: { unit: 'sq ft', size: 92903.04 },
-  },
-  metric: {
-    weight: { unit: 'kg', size: 1000 },
-    volume: { unit: 'L', size: 1000 },
-    count: { unit: 'ea', size: 1 },
-    length: { unit: 'm', size: 1000 },
-    area: { unit: 'sq m', size: 1000000 },
-  },
+    us: {
+        weight: { unit: 'lb', size: 453.59237 },
+        volume: { unit: 'fl oz', size: 29.5735295625 },
+        count: { unit: 'ea', size: 1 },
+        length: { unit: 'ft', size: 304.8 },
+        area: { unit: 'sq ft', size: 92903.04 }
+    },
+    metric: {
+        weight: { unit: 'kg', size: 1000 },
+        volume: { unit: 'L', size: 1000 },
+        count: { unit: 'ea', size: 1 },
+        length: { unit: 'm', size: 1000 },
+        area: { unit: 'sq m', size: 1000000 }
+    }
 };
-
-/** Resolves a raw or canonical unit string to its family definition. */
-function lookupUnit(rawUnit) {
-  if (typeof rawUnit !== 'string') return null;
-  // 'Fl. Oz.' and 'fl oz' have to collapse onto the same key
-  const key = rawUnit.toLowerCase().replace(/\./g, ' ').replace(/\s+/g, ' ').trim();
-  return UNIT_DEFS[key] || null;
-}
-
 /**
- * Converts a price-per-unit into a price per configured base unit.
- * Returns { family, unit, price }, or null when the unit is not comparable.
+ * @property {Function}lookupUnit Resolves a raw or canonical unit to its family.
+ * @param {string} rawUnit unit as it appeared in the title, or after canonicalization
+ * @returns {Object|null} the matching UNIT_DEFS entry, or null if unrecognised
+ */
+function lookupUnit(rawUnit) {
+    if (typeof rawUnit !== 'string') {
+        return null;
+    }
+    //'Fl. Oz.' and 'fl oz' have to collapse onto the same key
+    var key = rawUnit.toLowerCase().replace(/\./g, ' ').replace(/\s+/g, ' ').trim();
+    return UNIT_DEFS[key] || null;
+}
+/**
+ * @property {Function}normalizeUnitPrice Converts a price-per-unit into a price
+ *                                        per configured base unit.
+ * @param {number|string} price price for one rawUnit of the product
+ * @param {string} rawUnit unit that price is expressed in
+ * @returns {Object|null} {family, unit, price}, or null when incomparable
  */
 function normalizeUnitPrice(price, rawUnit) {
-  const value = typeof price === 'string' ? parseFloat(price) : price;
-  if (typeof value !== 'number' || !isFinite(value) || value < 0) return null;
-
-  const def = lookupUnit(rawUnit);
-  if (!def) return null;
-
-  const base = (BASE_UNITS[UNIT_SYSTEM] || BASE_UNITS.us)[def.family];
-  return {
-    family: def.family,
-    unit: base.unit,
-    price: value * (base.size / def.size),
-  };
+    var value = typeof price === 'string' ? parseFloat(price) : price;
+    if (typeof value !== 'number' || !isFinite(value) || value < 0) {
+        return null;
+    }
+    var def = lookupUnit(rawUnit);
+    if (!def) {
+        return null;
+    }
+    var base = (BASE_UNITS[UNIT_SYSTEM] || BASE_UNITS.us)[def.family];
+    return {
+        family: def.family,
+        unit: base.unit,
+        price: value * (base.size / def.size)
+    };
+}
+/**
+ * @property {Function}parseProvidedUnitPrice Reads a unit price the site had
+ *                                            already rendered, e.g. '$0.12 / fl oz'.
+ * @param {string} text the rendered unit price string
+ * @returns {Object|null} {price, unit} or null when it cannot be parsed
+ */
+function parseProvidedUnitPrice(text) {
+    if (typeof text !== 'string') {
+        return null;
+    }
+    var match = text.match(/\$?\s*(\d+\.?\d*)\s*(?:\/|per\b)\s*([a-zA-Z. ]+)/);
+    if (match == null) {
+        return null;
+    }
+    return { price: parseFloat(match[1]), unit: match[2].trim() };
 }
 
-// ─── Page-type detection ──────────────────────────────────────────────────────
-
-function getPageType() {
-  const url = window.location.href;
-  if (url.includes('/dp/') || url.includes('/gp/product/')) return 'detail';
-  if (url.includes('/s?') || url.includes('/s/?') || url.includes('/search')) return 'search';
-  return null;
-}
-
-// ─── Converter ───────────────────────────────────────────────────────────────
+// ─── Converters ───────────────────────────────────────────────────────────────
 
 /**
- * Parses a raw price string ("$3.49", "3.49") and a product title/description
- * and returns { finalPrice, finalUnit } or null.
+ * @property {Function}harrisConverter Harris Teeter prices and sell-by units.
+ * @param {string} price the raw price value extracted from labels
+ * @param {string} title the raw capacity text, or a unit price the site rendered
+ * @returns {Object|null} converted result, or null when out of range
+ */
+function harrisConverter(price, title) {
+    //solve if the price/unit is already provided by the website
+    var itemFinalUnit = '';
+    if (title[0] == '$') {
+        itemFinalUnit = title;
+        //the site already rendered a unit price string such as '$0.12 / fl oz'.
+        //parse it so the item is still comparable when sorting, but keep
+        //finalPrice untouched so the existing display path is unchanged.
+        var provided = parseProvidedUnitPrice(title);
+        return {
+            finalPrice: itemFinalUnit,
+            providedBySite: true,
+            rawUnit: provided ? provided.unit : null,
+            unitPrice: provided ? provided.price : null
+        };
+    }
+    //quantity cannot solve 1/2 yet
+    //quantity can already solve 0.5 by yZhu
+    var itemQuantity = title.match(/([1-9]\d*\.?\d*)|(0\.\d*[1-9])/)[0];
+    //optimize to solve special cases as '20 ct 0.85'
+    var itemUnit = title.match(/\s((([a-zA-Z]*\s?[a-zA-Z]+)*))/)[1];
+    var itemPriceByUnit = parseFloat(price) / parseFloat(itemQuantity);
+    //cut long tails after digit
+    itemPriceByUnit = itemPriceByUnit.toFixed(3);
+
+    switch (itemUnit) {
+        case 'gal': itemFinalUnit = 'gal'; break;
+        case 'oz': itemFinalUnit = 'oz'; break;
+        case 'fl oz': itemFinalUnit = 'oz'; break;
+        case 'ct': itemFinalUnit = 'count'; break;
+        case 'lb': itemFinalUnit = 'lb'; break;
+        case 'pack': itemFinalUnit = 'pack'; break;
+        case 'pk': itemFinalUnit = 'pack'; break;
+        case 'bottles': itemFinalUnit = 'Bottle'; break;
+        case 'cans': itemFinalUnit = 'can'; break;
+        case 'L': itemFinalUnit = 'L'; break;
+        case 'l': itemFinalUnit = 'L'; break;
+        case 'ml': itemFinalUnit = 'ml'; break;
+        case 'unit': itemFinalUnit = 'unit'; break;
+        case 'box': itemFinalUnit = 'box'; break;
+        case 'boxes': itemFinalUnit = 'box'; break;
+        case 'suit': itemFinalUnit = 'suit'; break;
+        case 'suits': itemFinalUnit = 'suit'; break;
+        case 'bag': itemFinalUnit = 'bag'; break;
+        case 'bags': itemFinalUnit = 'bag'; break;
+        //may be some other units else?
+        default: itemFinalUnit = 'unknown unit';
+    }
+
+    if (itemPriceByUnit > 1000 || itemPriceByUnit < 0) {
+        return null;
+    }
+    return {
+        finalPrice: itemPriceByUnit,
+        finalUnit: itemFinalUnit,
+        //itemUnit is kept verbatim because finalUnit collapses 'fl oz' into
+        //'oz', which would confuse volume with weight when sorting.
+        rawUnit: itemUnit,
+        unitPrice: parseFloat(itemPriceByUnit)
+    };
+}
+/**
+ * @property {Function}costcoConverter Costco and Target titles, which state a
+ *                                     capacity and sometimes a pack count.
+ * @param {string} price the raw price text, e.g. '$3.99'
+ * @param {string} title the product title
+ * @returns {Object} converted result
+ */
+function costcoConverter(price, title) {
+    title = title.trim().toLowerCase();
+    price = parseFloat(price.trim().substring(1));
+    var unitMatcher = new RegExp('(' + REGEX.float + ')-?\\s*?' + '(' + REGEX.unit + ')');
+    var quantMatcher = new RegExp('(' + REGEX.float + ')-?\\s*?' + '(' + REGEX.quant + ')');
+    var matchQuant = quantMatcher.exec(title);
+    var matchUnit = unitMatcher.exec(title);
+    var unit = ' ';
+    var count = 'count';
+    var quant = 1;
+    var capacity = 1;
+    if (matchQuant != null) {
+        count = matchQuant[2];
+        quant = parseFloat(matchQuant[1]);
+    }
+    if (matchUnit != null) {
+        unit = matchUnit[2];
+        capacity = parseFloat(matchUnit[1]);
+    }
+    var unitPrice = parseFloat(price) / (capacity * quant);
+    if (unit === ' ') {
+        unit = count;
+    }
+    return {
+        finalUnit: unit,
+        //finalPrice is rounded to cents for display, which collapses ties
+        //between cheap-per-unit items. Sorting uses the unrounded value.
+        finalPrice: Math.round(unitPrice * 100) / 100,
+        rawUnit: unit,
+        unitPrice: unitPrice
+    };
+}
+/**
+ * @property {Function}amazonConverter Amazon titles, where the quantity is
+ *          usually a prefix glued to the unit: '5PCS', '3Pack', '6-Pack', '1Set'.
+ * @param {string} priceRaw price text, e.g. '$3.49'
+ * @param {string} titleRaw product title
+ * @returns {Object|null} converted result, or null when nothing parseable
  */
 function amazonConverter(priceRaw, titleRaw) {
-  if (!priceRaw || !titleRaw) return null;
-
-  // Strip currency symbol and commas
-  const price = parseFloat(priceRaw.replace(/[^0-9.]/g, ''));
-  if (isNaN(price) || price <= 0) return null;
-
-  const title = titleRaw.toLowerCase().trim();
-  const regFloat = REGEX.float;
-  const regUnit = REGEX.unit;
-
-  const matcher = new RegExp('(' + regFloat + ')[\\s-]*(' + regUnit + ')\\b', 'i');
-  const match = matcher.exec(title);
-
-  if (!match) return null;
-
-  const qty = parseFloat(match[1]);
-  const unit = match[2].toLowerCase().replace(/\s+/g, ' ').trim();
-  const canon = UNIT_CANONICAL[unit] || unit;
-
-  if (!qty || qty <= 0) return null;
-
-  const unitPrice = price / qty;
-  if (unitPrice <= 0 || unitPrice > 10000) return null;
-
-  return {
-    finalPrice: Math.round(unitPrice * 1000) / 1000,
-    finalUnit: canon,
-    // the matched unit before canonicalization, because UNIT_CANONICAL folds
-    // 'fl oz' and 'oz' toward display names and loses the volume/weight split
-    rawUnit: unit,
-    // unrounded, so sorting does not collapse ties between cheap-per-unit items
-    unitPrice,
-  };
+    if (!priceRaw || !titleRaw) {
+        return null;
+    }
+    // Strip currency symbol and commas
+    var price = parseFloat(String(priceRaw).replace(/[^0-9.]/g, ''));
+    if (isNaN(price) || price <= 0) {
+        return null;
+    }
+    var title = String(titleRaw).toLowerCase().trim();
+    var matcher = new RegExp('(' + REGEX_AMAZON.float + ')[\\s-]*(' + REGEX_AMAZON.unit + ')\\b', 'i');
+    var match = matcher.exec(title);
+    if (!match) {
+        return null;
+    }
+    var qty = parseFloat(match[1]);
+    var unit = match[2].toLowerCase().replace(/\s+/g, ' ').trim();
+    if (!qty || qty <= 0) {
+        return null;
+    }
+    var unitPrice = price / qty;
+    if (unitPrice <= 0 || unitPrice > 10000) {
+        return null;
+    }
+    return {
+        finalPrice: Math.round(unitPrice * 1000) / 1000,
+        finalUnit: UNIT_CANONICAL[unit] || unit,
+        //the matched unit before canonicalization, because UNIT_CANONICAL folds
+        //display names and loses the volume/weight split between fl oz and oz
+        rawUnit: unit,
+        unitPrice: unitPrice
+    };
 }
 
-// ─── Badge injection ──────────────────────────────────────────────────────────
+// ─── Product card discovery ───────────────────────────────────────────────────
 
+/**
+ * @property {Function}countContained Counts how many of els live inside parent.
+ * @param {Element} parent candidate ancestor
+ * @param {Array|NodeList} els elements to test
+ * @param {number} stopAt short-circuits once this many have been found
+ * @returns {number} number found, capped at stopAt
+ */
+function countContained(parent, els, stopAt) {
+    var found = 0;
+    for (var i = 0; i < els.length; i++) {
+        if (els[i] && parent.contains(els[i])) {
+            found++;
+            if (found >= stopAt) {
+                return found;
+            }
+        }
+    }
+    return found;
+}
+/**
+ * @property {Function}findTileAndGrid Locates the product card that owns a price.
+ *          Walks up from the price node until an ancestor holds more than one
+ *          product, which makes that ancestor the grid and the node below it the
+ *          reorderable tile. Derived at runtime rather than hardcoded, because
+ *          Target's card classnames are build-hashed and change every deploy.
+ * @param {Element} priceEl the matched price element
+ * @param {Array|NodeList} priceEls every price element on the page
+ * @returns {Object|null} {tile, grid} or null when no grid could be found
+ */
+function findTileAndGrid(priceEl, priceEls) {
+    var node = priceEl;
+    var depth = 0;
+    var root = priceEl.ownerDocument ? priceEl.ownerDocument.body : null;
+    while (node.parentElement && node.parentElement !== root && depth < 25) {
+        var parent = node.parentElement;
+        if (countContained(parent, priceEls, 2) > 1) {
+            return { tile: node, grid: parent };
+        }
+        node = parent;
+        depth++;
+    }
+    return null;
+}
+/**
+ * @property {Function}indexInParent Position of an element among its siblings.
+ * @param {Element} el element to locate
+ * @returns {number} zero-based index, or -1 when detached
+ */
+function indexInParent(el) {
+    if (!el || !el.parentElement) {
+        return -1;
+    }
+    return Array.prototype.indexOf.call(el.parentElement.children, el);
+}
+/**
+ * @property {Function}groupByParent Buckets elements by their parent element.
+ * @param {Array} elements elements to group
+ * @returns {Array} [{parent, items}] in first-seen order
+ */
+function groupByParent(elements) {
+    var groups = [];
+    elements.forEach(function (el) {
+        if (!el || !el.parentElement) {
+            return;
+        }
+        for (var i = 0; i < groups.length; i++) {
+            if (groups[i].parent === el.parentElement) {
+                groups[i].items.push(el);
+                return;
+            }
+        }
+        groups.push({ parent: el.parentElement, items: [el] });
+    });
+    return groups;
+}
+
+// ─── Ranking ──────────────────────────────────────────────────────────────────
+
+/**
+ * @property {Function}reorderInPlace Rearranges tiles without disturbing any
+ *          other child of the container. The slots the tiles currently occupy are
+ *          marked, the tiles lifted out, then reinserted in the new order, so
+ *          adverts, banners, results headers, the pagination strip and
+ *          not-yet-loaded placeholder cells all keep their positions.
+ * @param {Element} container the element holding the tiles
+ * @param {Array} currentTiles tiles in their present DOM order
+ * @param {Array} newOrder the same tiles in the desired order
+ * @returns {number} how many tiles were placed
+ */
+function reorderInPlace(container, currentTiles, newOrder) {
+    var doc = container.ownerDocument;
+    var markers = currentTiles.map(function (tile) {
+        var marker = doc.createComment('uph-slot');
+        container.insertBefore(marker, tile);
+        return marker;
+    });
+    currentTiles.forEach(function (tile) { container.removeChild(tile); });
+    newOrder.forEach(function (tile, i) { container.insertBefore(tile, markers[i]); });
+    markers.forEach(function (marker) { container.removeChild(marker); });
+    return newOrder.length;
+}
+/**
+ * @property {Function}rankWithinContainer Orders one container's tiles by unit
+ *          price. Only the family shared by most listings is ranked; tiles in
+ *          another family, or with no usable unit price, keep their relative
+ *          order and are parked after the ranked ones.
+ * @param {Element} container element whose children are being ordered
+ * @param {Array} tiles tiles in current DOM order, all children of container
+ * @param {Function} unitOf maps a tile to {family, unit, price} or null
+ * @param {boolean} descending true to rank most expensive first
+ * @returns {number} how many tiles were ranked
+ */
+function rankWithinContainer(container, tiles, unitOf, descending) {
+    var live = tiles.filter(function (tile) { return tile.parentElement === container; });
+    if (live.length < 2) {
+        return 0;
+    }
+    var entries = live.map(function (tile, i) {
+        return { tile: tile, i: i, unit: unitOf(tile) };
+    });
+    var counts = {};
+    entries.forEach(function (e) {
+        if (e.unit) {
+            counts[e.unit.family] = (counts[e.unit.family] || 0) + 1;
+        }
+    });
+    var dominant = null;
+    Object.keys(counts).forEach(function (family) {
+        if (dominant === null || counts[family] > counts[dominant]) {
+            dominant = family;
+        }
+    });
+    if (dominant === null) {
+        return 0;
+    }
+    var ranked = entries.filter(function (e) { return e.unit && e.unit.family === dominant; });
+    var parked = entries.filter(function (e) { return !(e.unit && e.unit.family === dominant); });
+    ranked.sort(function (a, b) {
+        var delta = a.unit.price - b.unit.price;
+        //equal unit prices keep the site's own ordering
+        if (delta === 0) {
+            return a.i - b.i;
+        }
+        return descending ? -delta : delta;
+    });
+    reorderInPlace(container, live, ranked.concat(parked).map(function (e) { return e.tile; }));
+    return ranked.length;
+}
+/**
+ * @property {Function}rankAll Ranks every container the tiles belong to, so a
+ *          tile is never moved out of the layout it was rendered into.
+ * @param {Array} tiles all product tiles, in document order
+ * @param {Function} unitOf maps a tile to {family, unit, price} or null
+ * @param {boolean} descending true to rank most expensive first
+ * @returns {number} total tiles ranked
+ */
+function rankAll(tiles, unitOf, descending) {
+    var ranked = 0;
+    groupByParent(tiles).forEach(function (group) {
+        ranked += rankWithinContainer(group.parent, group.items, unitOf, descending);
+    });
+    return ranked;
+}
+
+// ─── Sort control ─────────────────────────────────────────────────────────────
+
+const SORT_CONTROL_ID = 'uph-sort-control';
+const SORT_OPTION_VALUE = '__uph_unit_price__';
+/**
+ * @property {Function}findVisibleSortSelect Locates a site's own sort dropdown,
+ *          but only when adding an option to it would actually be visible.
+ *
+ *          Amazon renders a hidden <select class="a-native-dropdown"> behind a
+ *          custom widget and builds the visible list with its own JavaScript, so
+ *          an appended <option> never appears. Such selects are rejected here;
+ *          those sites get a button instead.
+ * @param {Document} doc document to search
+ * @returns {Element|null} a usable select, or null
+ */
+function findVisibleSortSelect(doc) {
+    var selects = doc.querySelectorAll('select');
+    var best = null;
+    var bestScore = 0;
+    for (var i = 0; i < selects.length; i++) {
+        var select = selects[i];
+        //a select the site has replaced with its own widget is not user visible
+        if (/a-native-dropdown/.test(select.className || '')) {
+            continue;
+        }
+        if (select.getAttribute('aria-hidden') === 'true' || select.hidden) {
+            continue;
+        }
+        var attrs = [select.id || '', select.getAttribute('name') || '',
+            select.getAttribute('aria-label') || '',
+            select.getAttribute('automation-id') || ''].join(' ');
+        var score = /sort/i.test(attrs) ? 3 : 0;
+        var optionText = '';
+        for (var j = 0; j < select.options.length; j++) {
+            optionText += ' ' + select.options[j].textContent;
+        }
+        if (/best\s*match|relevance|featured/i.test(optionText)) {
+            score += 2;
+        }
+        if (/price.*(low|high)|(low|high).*price/i.test(optionText)) {
+            score += 2;
+        }
+        if (score > bestScore) {
+            bestScore = score;
+            best = select;
+        }
+    }
+    return bestScore >= 3 ? best : null;
+}
+/**
+ * @property {Function}findSortAnchor Finds where a sort button belongs, closest
+ *          to the site's own sort control so it reads as part of that UI.
+ * @param {Document} doc document to search
+ * @returns {Object|null} {parent, before} insertion point, or null
+ */
+function findSortAnchor(doc) {
+    //Amazon: sit inside the same form as 'Sort by: [ Featured ]'
+    var dropdown = doc.querySelector('span.a-dropdown-container');
+    if (dropdown && dropdown.parentElement) {
+        return { parent: dropdown.parentElement, before: dropdown.nextSibling };
+    }
+    //otherwise alongside whatever heading introduces the results
+    var toolbar = doc.querySelector('.s-desktop-toolbar');
+    if (toolbar && toolbar.parentElement) {
+        return { parent: toolbar.parentElement, before: toolbar };
+    }
+    return null;
+}
+/**
+ * @property {Function}buildSortButton Creates the sort control element.
+ * @param {Document} doc owning document
+ * @param {Function} onSort called when clicked, receives nothing
+ * @returns {Element} the button
+ */
+function buildSortButton(doc, onSort) {
+    var button = doc.createElement('button');
+    button.id = SORT_CONTROL_ID;
+    button.type = 'button';
+    button.textContent = 'Unit Price ↕';
+    button.setAttribute('style', [
+        'cursor:pointer',
+        'font-size:13px',
+        'font-weight:600',
+        'color:#007600',
+        'background:#f0f9f0',
+        'border:1px solid #c3e6c3',
+        'border-radius:3px',
+        'padding:4px 10px',
+        'margin-left:8px',
+        'vertical-align:middle',
+        'white-space:nowrap'
+    ].join(';'));
+    button.addEventListener('click', onSort);
+    return button;
+}
+/**
+ * @property {Function}injectSortControl Adds a way to sort by unit price.
+ *          Prefers the site's own dropdown when appending an option to it would
+ *          be visible, and otherwise places a button next to that dropdown.
+ * @param {Document} doc document to inject into
+ * @param {Function} onSort invoked to perform the sort
+ * @param {Element} fallbackAnchor element to insert before if no anchor is found
+ * @returns {string|null} 'select', 'button', or null when nothing could be placed
+ */
+function injectSortControl(doc, onSort, fallbackAnchor) {
+    if (doc.getElementById(SORT_CONTROL_ID) != null
+        || doc.querySelector('option[value="' + SORT_OPTION_VALUE + '"]') != null) {
+        return 'existing';
+    }
+    var select = findVisibleSortSelect(doc);
+    if (select != null) {
+        var option = doc.createElement('option');
+        option.value = SORT_OPTION_VALUE;
+        option.textContent = 'Unit price (' + (UNIT_SORT_DESCENDING ? 'high to low' : 'low to high') + ')';
+        select.appendChild(option);
+        attachSortInterceptor(select, onSort);
+        return 'select';
+    }
+    var anchor = findSortAnchor(doc);
+    var button = buildSortButton(doc, onSort);
+    if (anchor != null) {
+        anchor.parent.insertBefore(button, anchor.before);
+        return 'button';
+    }
+    if (fallbackAnchor != null && fallbackAnchor.parentElement != null) {
+        fallbackAnchor.parentElement.insertBefore(button, fallbackAnchor);
+        return 'button';
+    }
+    return null;
+}
+/**
+ * @property {Function}attachSortInterceptor Runs our sort instead of the site's.
+ *          The listener is bound on the document in the capture phase so it runs
+ *          before the select's own handlers; Costco submits the form from an
+ *          inline onchange attribute, which would otherwise reload the page.
+ * @param {Element} select the sort dropdown our option was added to
+ * @param {Function} onSort invoked when our option is chosen
+ * @returns no return value
+ */
+function attachSortInterceptor(select, onSort) {
+    if (select.unitSortBound) {
+        return;
+    }
+    select.unitSortBound = true;
+    select.ownerDocument.addEventListener('change', function (event) {
+        if (event.target !== select) {
+            return;
+        }
+        if (select.value !== SORT_OPTION_VALUE) {
+            return;
+        }
+        event.stopPropagation();
+        event.preventDefault();
+        onSort();
+    }, true);
+}
+
+
+// ─── Userscript bootstrap (Amazon) ────────────────────────────────────────────
+
+const CARD_SELECTOR = '[data-component-type="s-search-result"]';
+const PRICE_SELECTOR = 'span.a-price > span.a-offscreen';
+const TITLE_SELECTOR = 'h2 a span, span.a-size-base-plus, span.a-text-normal, h2';
 const BADGE_CLASS = 'uph-unit-badge';
 const BADGE_STYLE = [
-  'display:inline-block',
-  'font-size:12px',
-  'font-weight:600',
-  'color:#007600',       /* Amazon green */
-  'background:#f0f9f0',
-  'border:1px solid #c3e6c3',
-  'border-radius:3px',
-  'padding:1px 5px',
-  'margin-left:6px',
-  'vertical-align:middle',
-  'white-space:nowrap',
+    'display:inline-block',
+    'font-size:12px',
+    'font-weight:600',
+    'color:#007600',       /* Amazon green */
+    'background:#f0f9f0',
+    'border:1px solid #c3e6c3',
+    'border-radius:3px',
+    'padding:1px 5px',
+    'margin-left:6px',
+    'vertical-align:middle',
+    'white-space:nowrap'
 ].join(';');
 
+var sortDirection = 'asc';
+
+/** Which kind of page we are on, or null when the script has nothing to do. */
+function getPageType() {
+    const url = window.location.href;
+    if (url.includes('/dp/') || url.includes('/gp/product/')) return 'detail';
+    if (url.includes('/s?') || url.includes('/s/?') || url.includes('/search')) return 'search';
+    return null;
+}
+
 function injectBadge(container, result) {
-  // Don't double-inject
-  if (container.querySelector('.' + BADGE_CLASS)) return;
-  // Don't inject if Amazon already shows a unit price nearby
-  if (container.closest('[id*="unitPrice"]') ||
-    container.closest('[data-unit-price]')) return;
+    // Don't double-inject
+    if (container.querySelector('.' + BADGE_CLASS)) return;
+    // Don't inject if Amazon already shows a unit price nearby
+    if (container.closest('[id*="unitPrice"]') || container.closest('[data-unit-price]')) return;
 
-  const badge = document.createElement('span');
-  badge.className = BADGE_CLASS;
-  badge.setAttribute('style', BADGE_STYLE);
-  badge.textContent = `$${result.finalPrice} / ${result.finalUnit}`;
-  container.appendChild(badge);
+    const badge = document.createElement('span');
+    badge.className = BADGE_CLASS;
+    badge.setAttribute('style', BADGE_STYLE);
+    badge.textContent = `$${result.finalPrice} / ${result.finalUnit}`;
+    container.appendChild(badge);
 }
-
-// ─── Search/listing page logic ────────────────────────────────────────────────
-
-function processSearchPage() {
-  const cards = document.querySelectorAll('[data-component-type="s-search-result"]');
-  cards.forEach(card => {
-    const priceEl = card.querySelector('span.a-price > span.a-offscreen');
-    if (!priceEl) return;
-
-    const titleEl = card.querySelector('h2 a span, span.a-size-base-plus, span.a-text-normal, h2');
-    if (!titleEl) return;
-
-    if (card.querySelector('[id*="unitPrice"]')) return;
-
-    const result = amazonConverter(priceEl.textContent, titleEl.textContent);
-    if (!result) return;
-
-    const priceBlock = card.querySelector('span.a-price');
-    if (priceBlock) injectBadge(priceBlock, result);
-  });
-
-  injectSortButton();
-}
-
-// ─── Sort by unit price ───────────────────────────────────────────────────────
-
-const SORT_BTN_ID = 'uph-sort-btn';
-let sortDirection = 'asc';
 
 /**
  * The card's unit price normalized to a base unit, as { family, unit, price },
  * or null when the listing has no comparable unit price.
  */
 function getCardUnitPrice(card) {
-  const badge = card.querySelector('.' + BADGE_CLASS);
-  if (badge) {
-    // badge reads "$3.99 / ea", so the unit comes back with the number
-    const m = /\$([\d.]+)\s*\/\s*(.+)$/.exec(badge.textContent.trim());
-    if (m) return normalizeUnitPrice(parseFloat(m[1]), m[2]);
-  }
-  const priceEl = card.querySelector('span.a-price > span.a-offscreen');
-  const titleEl = card.querySelector('h2 a span, span.a-size-base-plus, span.a-text-normal, h2');
-  if (!priceEl || !titleEl) return null;
+    const badge = card.querySelector('.' + BADGE_CLASS);
+    if (badge) {
+        // badge reads "$3.99 / ea", so the unit comes back with the number
+        const m = /\$([\d.]+)\s*\/\s*(.+)$/.exec(badge.textContent.trim());
+        if (m) return normalizeUnitPrice(parseFloat(m[1]), m[2]);
+    }
+    const priceEl = card.querySelector(PRICE_SELECTOR);
+    const titleEl = card.querySelector(TITLE_SELECTOR);
+    if (!priceEl || !titleEl) return null;
 
-  const result = amazonConverter(priceEl.textContent, titleEl.textContent);
-  return result ? normalizeUnitPrice(result.unitPrice, result.rawUnit) : null;
+    const result = amazonConverter(priceEl.textContent, titleEl.textContent);
+    return result ? normalizeUnitPrice(result.unitPrice, result.rawUnit) : null;
 }
 
-/**
- * Rearranges cards without disturbing anything else in the container. The slots
- * the cards occupy are marked, the cards lifted out, then reinserted in the new
- * order, so the results header, "More results" rows, sponsored slots and the
- * pagination strip keep their positions instead of being left above the list.
- */
-function reorderInPlace(container, currentCards, newOrder) {
-  const markers = currentCards.map(card => {
-    const marker = document.createComment('uph-slot');
-    container.insertBefore(marker, card);
-    return marker;
-  });
-  currentCards.forEach(card => container.removeChild(card));
-  newOrder.forEach((card, i) => container.insertBefore(card, markers[i]));
-  markers.forEach(marker => container.removeChild(marker));
+function processSearchPage() {
+    document.querySelectorAll(CARD_SELECTOR).forEach(card => {
+        const priceEl = card.querySelector(PRICE_SELECTOR);
+        if (!priceEl) return;
+        const titleEl = card.querySelector(TITLE_SELECTOR);
+        if (!titleEl) return;
+        if (card.querySelector('[id*="unitPrice"]')) return;
+
+        const result = amazonConverter(priceEl.textContent, titleEl.textContent);
+        if (!result) return;
+
+        const priceBlock = card.querySelector('span.a-price');
+        if (priceBlock) injectBadge(priceBlock, result);
+    });
+
+    injectSortButton();
 }
-
-/**
- * Ranks one container's cards. Only the family shared by most listings on the
- * page is ordered; anything in another family, or with no usable unit price,
- * keeps its relative order and is parked after the ranked cards.
- */
-function sortContainer(container, cards, dir) {
-  const entries = cards.map((card, i) => ({ card, i, unit: getCardUnitPrice(card) }));
-
-  const counts = {};
-  entries.forEach(e => {
-    if (e.unit) counts[e.unit.family] = (counts[e.unit.family] || 0) + 1;
-  });
-  const dominant = Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0];
-  if (!dominant) return 0;
-
-  const ranked = entries.filter(e => e.unit && e.unit.family === dominant);
-  const parked = entries.filter(e => !(e.unit && e.unit.family === dominant));
-
-  ranked.sort((a, b) => {
-    const delta = a.unit.price - b.unit.price;
-    // equal unit prices keep Amazon's own ordering
-    if (delta === 0) return a.i - b.i;
-    return dir === 'asc' ? delta : -delta;
-  });
-
-  reorderInPlace(container, cards, [...ranked, ...parked].map(e => e.card));
-  return ranked.length;
-}
-
-function sortByUnitPrice() {
-  const cards = [...document.querySelectorAll('[data-component-type="s-search-result"]')];
-  if (cards.length < 2) return 0;
-
-  const dir = sortDirection;
-
-  // group by parent: sponsored rows can sit in their own container, and moving a
-  // card between containers would tear it out of the layout it belongs to
-  const groups = new Map();
-  cards.forEach(card => {
-    const parent = card.parentElement;
-    if (!parent) return;
-    if (!groups.has(parent)) groups.set(parent, []);
-    groups.get(parent).push(card);
-  });
-
-  let ranked = 0;
-  groups.forEach((groupCards, container) => {
-    if (groupCards.length > 1) ranked += sortContainer(container, groupCards, dir);
-  });
-
-  sortDirection = dir === 'asc' ? 'desc' : 'asc';
-  const btn = document.getElementById(SORT_BTN_ID);
-  if (btn) btn.textContent = `Unit Price ${dir === 'asc' ? '↑' : '↓'}`;
-  return ranked;
-}
-
-function injectSortButton() {
-  if (document.getElementById(SORT_BTN_ID)) return;
-
-  const anchor = document.querySelector('.s-desktop-toolbar') ||
-                 document.querySelector('.s-main-slot');
-  if (!anchor) return;
-
-  const btn = document.createElement('button');
-  btn.id = SORT_BTN_ID;
-  btn.textContent = 'Unit Price ↕';
-  btn.setAttribute('style', [
-    'cursor:pointer',
-    'font-size:13px',
-    'font-weight:600',
-    'color:#007600',
-    'background:#f0f9f0',
-    'border:1px solid #c3e6c3',
-    'border-radius:3px',
-    'padding:4px 10px',
-    'margin:4px 8px',
-    'vertical-align:middle',
-    'white-space:nowrap',
-  ].join(';'));
-  btn.addEventListener('click', sortByUnitPrice);
-  anchor.insertAdjacentElement('beforebegin', btn);
-}
-
-// ─── Product detail page logic ────────────────────────────────────────────────
 
 function processDetailPage() {
-  // If Amazon already shows a unit price, bail out
-  if (document.getElementById('unitPrice') ||
-    document.querySelector('[data-unit-price]')) return;
+    const priceEl = document.querySelector('#corePriceDisplay_desktop_feature_div span.a-offscreen')
+        || document.querySelector('span.a-price.aok-align-center span.a-offscreen')
+        || document.querySelector('span.a-price span.a-offscreen');
+    const titleEl = document.querySelector('#productTitle');
+    if (!priceEl || !titleEl) return;
 
-  // Price – try several selectors in priority order
-  const priceSelectors = [
-    '#apex_price span.a-offscreen',
-    '#corePriceDisplay_desktop_feature_div span.a-offscreen',
-    '#apex_offerDisplay_desktop span.a-offscreen',
-    'span.a-price.aok-align-center span.a-offscreen',
-    'span.a-price span.a-offscreen',
-  ];
-  let priceText = null;
-  let priceEl = null;
-  for (const sel of priceSelectors) {
-    const el = document.querySelector(sel);
-    if (el && el.textContent.trim()) { priceEl = el; priceText = el.textContent; break; }
-  }
-  if (!priceText) return;
+    const unitEl = document.querySelector('#unitCount, #unit_count_text');
+    const result = amazonConverter(priceEl.textContent, (unitEl ? unitEl.textContent + ' ' : '') + titleEl.textContent);
+    if (!result) return;
 
-  // Title
-  const titleEl = document.getElementById('productTitle');
-  if (!titleEl) return;
-  const titleText = titleEl.textContent;
+    const container = priceEl.closest('span.a-price');
+    if (!container) return;
+    injectBadge(container, result);
+}
 
-  const result = amazonConverter(priceText, titleText);
-  if (!result) return;
+/**
+ * Ranks the listing by unit price, then flips direction for the next click.
+ * Cards are grouped by container by rankAll, so a sponsored row rendered in its
+ * own wrapper is never torn out of it.
+ */
+function sortByUnitPrice() {
+    const cards = [...document.querySelectorAll(CARD_SELECTOR)];
+    if (cards.length < 2) return 0;
 
-  // Inject into the price display block
-  const container = priceEl ? priceEl.closest('span.a-price') : null;
-  if (!container) return;
-  injectBadge(container, result);
+    const dir = sortDirection;
+    const ranked = rankAll(cards, getCardUnitPrice, dir === 'desc');
+
+    sortDirection = dir === 'asc' ? 'desc' : 'asc';
+    const btn = document.getElementById(SORT_CONTROL_ID);
+    if (btn) btn.textContent = `Unit Price ${dir === 'asc' ? '↑' : '↓'}`;
+    return ranked;
+}
+
+/**
+ * Places the control next to Amazon's own "Sort by:" dropdown.
+ *
+ * Amazon's visible sort list is drawn by its own JavaScript from a hidden
+ * <select class="a-native-dropdown">, so an appended <option> never shows up.
+ * injectSortControl detects that and gives us a button beside the dropdown
+ * instead of silently doing nothing.
+ */
+function injectSortButton() {
+    return injectSortControl(document, sortByUnitPrice,
+        document.querySelector('.s-main-slot')) != null;
 }
 
 // ─── Main runner ──────────────────────────────────────────────────────────────
@@ -429,14 +795,14 @@ function processDetailPage() {
 let debounceTimer = null;
 
 function run() {
-  const type = getPageType();
-  if (type === 'search') processSearchPage();
-  else if (type === 'detail') processDetailPage();
+    const type = getPageType();
+    if (type === 'search') processSearchPage();
+    else if (type === 'detail') processDetailPage();
 }
 
 function debouncedRun() {
-  clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(run, 600);
+    clearTimeout(debounceTimer);
+    setTimeout(run, 600);
 }
 
 // Loaded as a module by the test suite rather than injected into a page. Under
@@ -445,24 +811,24 @@ function debouncedRun() {
 const UNDER_TEST = typeof process === 'object' && typeof require === 'function';
 
 function start() {
-  // Initial run
-  run();
+    // Initial run
+    run();
 
-  // Re-run after Amazon's lazy rendering / infinite scroll mutations
-  new MutationObserver(debouncedRun)
-    .observe(document.body, { childList: true, subtree: true });
+    // Re-run after Amazon's lazy rendering / infinite scroll mutations
+    new MutationObserver(debouncedRun)
+        .observe(document.body, { childList: true, subtree: true });
 
-  // Re-run on SPA navigation (Amazon navigates without full page reloads)
-  let lastUrl = location.href;
-  new MutationObserver(() => {
-    if (location.href !== lastUrl) {
-      lastUrl = location.href;
-      debouncedRun();
-    }
-  }).observe(document, { subtree: true, childList: true });
+    // Re-run on SPA navigation (Amazon navigates without full page reloads)
+    let lastUrl = location.href;
+    new MutationObserver(() => {
+        if (location.href !== lastUrl) {
+            lastUrl = location.href;
+            debouncedRun();
+        }
+    }).observe(document, { subtree: true, childList: true });
 
-  // Also re-run on scroll (for infinite-scroll result pages)
-  window.addEventListener('scroll', debouncedRun, { passive: true });
+    // Also re-run on scroll (for infinite-scroll result pages)
+    window.addEventListener('scroll', debouncedRun, { passive: true });
 }
 
 if (!UNDER_TEST) start();
@@ -470,16 +836,20 @@ if (!UNDER_TEST) start();
 // ─── Exports for unit testing ─────────────────────────────────────────────────
 
 if (UNDER_TEST) {
-  module.exports = {
-    amazonConverter,
-    processSearchPage,
-    processDetailPage,
-    lookupUnit,
-    normalizeUnitPrice,
-    getCardUnitPrice,
-    sortByUnitPrice,
-    injectSortButton,
-    reorderInPlace,
-    start,
-  };
+    module.exports = {
+        amazonConverter,
+        processSearchPage,
+        processDetailPage,
+        lookupUnit,
+        normalizeUnitPrice,
+        getCardUnitPrice,
+        sortByUnitPrice,
+        injectSortButton,
+        reorderInPlace,
+        rankAll,
+        findVisibleSortSelect,
+        findSortAnchor,
+        SORT_CONTROL_ID,
+        start
+    };
 }

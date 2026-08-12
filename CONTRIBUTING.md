@@ -5,6 +5,39 @@ Thank you so much for taking an interest in contributing to our UnitPriceHelper 
 
 The following is a set of guidelines to contribute to UnitPriceHelper.
 
+## Where the code lives ⚠️
+
+The extension and the userscript are **generated** from shared sources. Do not
+edit them directly — your changes will be overwritten by the next build.
+
+| Edit this | It builds |
+| --- | --- |
+| `src/core.js` | both targets: units, converters, card discovery, ranking, sort control |
+| `src/bootstrap-extension.js` | `extension/content_script.js` |
+| `src/bootstrap-userscript.js` | `userscript/UnitPriceHelper.user.js` |
+| `src/userscript-header.txt` | the userscript's Tampermonkey metadata block |
+
+```
+npm run build          # regenerate both targets
+npm run build:check    # fail if the committed files are out of date
+npm run test:unit
+```
+
+Both generated files are committed, because the extension has to load unpacked
+and the userscript has to install straight from its raw GitHub URL. A unit test
+fails if either drifts from `src/`.
+
+Two constraints worth knowing before restructuring this:
+
+- The userscript must stay a **single file**. It cannot pull the core in with
+  `@require`, because Amazon's CSP blocks that and aborts the whole script.
+- `src/core.js` must not touch the page on load — no observers, no listeners, no
+  IIFE. It gets concatenated into both targets, so the bootstraps own all
+  side effects.
+
+If you change anything in the userscript metadata, **bump `@version`**.
+Tampermonkey only applies an update when the version increases.
+
 ## Code of Conduct
 
 This project and everyone participating in it is governed by the [UnitPriceHelper Code of Conduct](CODE_OF_CONDUCT.md). By participating, you are expected to uphold this code. Please report unacceptable behavior to any of the original contributors.

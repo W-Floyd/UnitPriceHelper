@@ -74,6 +74,21 @@ git clone https://github.com/W-Floyd/UnitPriceHelper.git
 > <p align="center"><img width="450" src="https://raw.githubusercontent.com/W-Floyd/UnitPriceHelper/main/images/install_5.png"></p>
 > 2) If the unit price tags doesn't appear, try to refresh your page.
 
+## Building
+
+The extension and the userscript are generated from one shared core, so a fix
+lands in both. `extension/content_script.js` and
+`userscript/UnitPriceHelper.user.js` are **generated — do not edit them**.
+
+```
+npm run build          # src/ -> extension/ and userscript/
+npm run build:check    # verify the committed files match src/
+npm run test:unit
+```
+
+See [CONTRIBUTING.md](./CONTRIBUTING.md#where-the-code-lives-️) for which source
+file to edit.
+
 ## Languages
 
 - JavaScript

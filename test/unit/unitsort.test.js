@@ -282,12 +282,37 @@ describe('Amazon', function () {
             });
         });
 
-        it('uses the real Amazon sort dropdown instead of a fallback button', function () {
+        it('refuses Amazon\'s hidden select and places a visible control instead', function () {
+            // Amazon's sort list is drawn by its own JavaScript from a
+            // <select class="a-native-dropdown">, so an appended <option> is
+            // never visible to the shopper. Asserting the option exists in the
+            // DOM would pass while the feature was invisible on the page.
             addListPriceTips('https://www.amazon.com/s');
+            expect(findNativeSortSelect()).to.be.a('null');
+
             expect(injectSortOption()).to.equal(true);
+
             const select = document.getElementById('s-result-sort-select');
-            expect(select.querySelector('option[value="__unit_price__"]')).to.not.be.a('null');
-            expect(document.getElementById('unit-price-sort-button')).to.be.a('null');
+            expect(select.querySelector('option[value="__uph_unit_price__"]')).to.be.a('null');
+
+            const button = document.getElementById('uph-sort-control');
+            expect(button).to.not.be.a('null');
+            // and it has to sit with Amazon's own sort control, not off in the grid
+            expect(button.closest('form')).to.equal(
+                document.querySelector('span.a-dropdown-container').closest('form'));
+        });
+
+        it('sorts when the injected control is clicked', function () {
+            addListPriceTips('https://www.amazon.com/s');
+            injectSortOption();
+            const grid = getCollectedItems()[0].grid;
+            const original = Array.prototype.slice.call(grid.children);
+
+            document.getElementById('uph-sort-control').click();
+            expect(Array.prototype.slice.call(grid.children)).to.not.deep.equal(original);
+
+            document.getElementById('uph-sort-control').click();
+            expect(Array.prototype.slice.call(grid.children)).to.deep.equal(original);
         });
     });
 });
@@ -345,7 +370,7 @@ describe('sort control injection', function () {
             addListPriceTips('https://www.costco.com/');
             expect(injectSortOption()).to.equal(true);
 
-            const injected = select.querySelector('option[value="__unit_price__"]');
+            const injected = select.querySelector('option[value="__uph_unit_price__"]');
             expect(injected).to.not.be.a('null');
             expect(injected.textContent).to.contain('Unit price');
         });
@@ -356,7 +381,7 @@ describe('sort control injection', function () {
             addListPriceTips('https://www.costco.com/');
             injectSortOption();
             injectSortOption();
-            expect(document.querySelectorAll('option[value="__unit_price__"]').length).to.equal(1);
+            expect(document.querySelectorAll('option[value="__uph_unit_price__"]').length).to.equal(1);
         });
     });
 
@@ -368,7 +393,7 @@ describe('sort control injection', function () {
             addListPriceTips('https://www.harristeeter.com/search');
             expect(injectSortOption()).to.equal(true);
 
-            const button = document.getElementById('unit-price-sort-button');
+            const button = document.getElementById('uph-sort-control');
             expect(button).to.not.be.a('null');
             expect(button.nextElementSibling.className).to.contain('AutoGrid');
         });
@@ -381,7 +406,7 @@ describe('sort control injection', function () {
             const grid = getCollectedItems()[0].grid;
             const original = Array.prototype.slice.call(grid.children);
 
-            const button = document.getElementById('unit-price-sort-button');
+            const button = document.getElementById('uph-sort-control');
             button.click();
             expect(Array.prototype.slice.call(grid.children)).to.not.deep.equal(original);
 
@@ -403,7 +428,7 @@ describe('sort control injection', function () {
             const grid = getCollectedItems()[0].grid;
             const original = Array.prototype.slice.call(grid.children);
 
-            select.value = '__unit_price__';
+            select.value = '__uph_unit_price__';
             select.dispatchEvent(new window.Event('change', { bubbles: true, cancelable: true }));
 
             expect(siteHandlerRan).to.equal(false);

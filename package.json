@@ -21,6 +21,8 @@
     "nyc": "^15.1.0"
   },
   "scripts": {
+    "build": "node tools/build.js",
+    "build:check": "node tools/build.js --check",
     "test:unit": "nyc mocha test/unit",
     "fixture:from-har": "node --max-old-space-size=6144 test/tools/harToFixture.js",
     "make-badges": "istanbul-badges-readme"

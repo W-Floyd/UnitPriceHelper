@@ -186,6 +186,6 @@ describe('sorting the Amazon fixture', function () {
     it('injects the sort button once, next to the results', function () {
         processSearchPage();
         processSearchPage();
-        expect(document.querySelectorAll('#uph-sort-btn').length).to.equal(1);
+        expect(document.querySelectorAll('#uph-sort-control').length).to.equal(1);
     });
 });
